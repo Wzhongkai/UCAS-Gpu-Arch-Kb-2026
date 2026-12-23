@@ -113,8 +113,8 @@ def auth_status(timeout=10):
         return False, f"无法启动 agy：{exc}"
 
 
-def list_models(timeout=15):
-    """Return available model identifiers reported by `agy models`."""
+def list_models_detailed(timeout=15):
+    """Return available (slug, label) pairs reported by `agy models`."""
     exe = find_cli()
     if not exe:
         raise RuntimeError("本机未安装 Antigravity CLI（agy）。")
@@ -140,17 +140,24 @@ def list_models(timeout=15):
     if r.returncode != 0:
         raise RuntimeError(err[:160] or out[:160] or "获取 Antigravity 模型列表失败。")
 
-    names = []
+    items = []
     seen = set()
     for line in out.splitlines():
         clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line).strip()
         if not clean or clean.startswith(("─", "━", "=", "-", "MODEL", "Model", "Available", "ID", "Fetching")):
             continue
-        tok = clean.lstrip("*•> ").split()[0].strip()
+        parts = re.split(r"\t+|\s{2,}", clean, maxsplit=1)
+        tok = parts[0].lstrip("*•> ").split()[0].strip()
+        label = parts[1].strip() if len(parts) > 1 else ""
         if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:/-]{1,95}", tok) and tok not in seen:
             seen.add(tok)
-            names.append(tok)
-    return names[:100]
+            items.append({"id": tok, "label": label or tok})
+    return items[:100]
+
+
+def list_models(timeout=15):
+    """Return available model identifiers reported by `agy models`."""
+    return [item["id"] for item in list_models_detailed(timeout=timeout)]
 
 
 def chat(prompt, user, emit=None, model="", effort="", timeout=180):

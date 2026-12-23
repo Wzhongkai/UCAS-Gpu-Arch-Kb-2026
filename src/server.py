@@ -51,7 +51,9 @@ class Handler(BaseHTTPRequestHandler):
     if path=='/api/settings' and self.command=='GET':return self.send(providers.current().public(check_auth=d.get('auth')=='1'))
     if self.command!='POST':return self.send({},status=405)
     if path=='/api/models':return self.send(dict(models=providers.models(d)))
-    if path=='/api/antigravity/models':return self.send(dict(models=providers.antigravity_models()))
+    if path=='/api/antigravity/models':
+     items=providers.antigravity_client.list_models_detailed()
+     return self.send(dict(models=[x['id'] for x in items],items=items))
     if path=='/api/antigravity/test':return self.send(dict(ok=True,reply=providers.test_antigravity(d)))
     if path=='/api/codex/models':return self.send(dict(models=providers.codex_models()))
     if path=='/api/codex/test':return self.send(dict(ok=True,reply=providers.test_codex(d)))

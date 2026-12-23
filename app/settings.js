@@ -78,6 +78,16 @@ function paint(){
  $('unload').disabled=!state.ready;
  $('usage').textContent='离线或在线模型（Antigravity / Codex / DeepSeek）均不可用时自动兜底。统一使用 Qwen3 4B + 完整 8K（8192）上下文，无需 8B。';
 }
+function fillAgyModels(r){
+ const items=Array.isArray(r.items)&&r.items.length?r.items:(r.models||[]).map(m=>({id:m,label:m}));
+ $('agyModels').replaceChildren(...items.map(it=>{
+  const opt=document.createElement('option');
+  opt.value=it.id;
+  if(it.label&&it.label!==it.id)opt.label=it.label;
+  return opt;
+ }));
+ return items;
+}
 async function refresh(init=false){
  state=await api('state');
  cfg=await api(init?'settings?auth=1':'settings');
@@ -89,6 +99,9 @@ async function refresh(init=false){
   const agy=cfg.antigravity||{};
   $('agyModel').value=agy.model!==undefined?agy.model:'';
   $('agyEffort').value=agy.effort||'';
+  if(agy.cliAvailable){
+   api('antigravity/models',{}).then(r=>fillAgyModels(r)).catch(()=>{});
+  }
   const cdx=cfg.codex||{};
   $('codexModel').value=cdx.model!==undefined?cdx.model:'6.2sol';
   $('codexEffort').value=cdx.effort||'';
@@ -143,8 +156,8 @@ for(const id of ['agyEnable','agyTest','agyList','agyDisable'])$(id).onclick=e=>
   };
   if(id==='agyList'){
    const r=await api('antigravity/models',{});
-   $('agyModels').replaceChildren(...r.models.map(m=>new Option(m,m)));
-   return r.models.length?'本机 agy 可用模型　'+r.models.join('、'):'未获取到模型列表。'
+   const items=fillAgyModels(r);
+   return items.length?'已从本机 agy 获取 '+items.length+' 个可用模型（可在上方输入框下拉选择或自由修改）：'+items.map(x=>x.id).join('、'):'未获取到模型列表。'
   }
   if(id==='agyTest'){
    const r=await api('antigravity/test',d);

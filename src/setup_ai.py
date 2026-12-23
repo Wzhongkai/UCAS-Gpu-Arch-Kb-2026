@@ -102,10 +102,26 @@ def _interactive(args):
     if pick == "1":
         cur_m = providers.current().agy_model or providers.AGY_DEFAULT_MODEL
         cur_e = providers.current().agy_effort
-        print("  推荐模型: 留空跟随账号默认（全套餐通用），或填 gemini-helium-medium / gemini-helium-high / gemini-4-neon-medium / gemini-4-neon-high（输入 - 清空）")
-        model = _ask("  Antigravity 模型名称", cur_m)
-        if model == "-":
+        live_models = []
+        if env["agy_path"]:
+            try:
+                live_models = antigravity_client.list_models_detailed(timeout=15)
+            except Exception as exc:
+                print(f"  [提示] 动态获取 agy 模型列表失败（{exc}），仍可手动输入模型名或留空跟随默认。")
+        if live_models:
+            print("  本机 agy 动态获取到的可用模型（可输入序号选择，也可直接输入/修改任意模型名，输入 - 留空跟随默认）：")
+            for idx, item in enumerate(live_models, 1):
+                lbl = f" ({item['label']})" if item["label"] != item["id"] else ""
+                print(f"    [{idx:2d}] {item['id']}{lbl}")
+        else:
+            print("  可留空跟随账号默认，或手动输入任意 agy 支持的模型名称（输入 - 清空）。")
+        raw_model = _ask("  Antigravity 模型名称（序号或名称）", cur_m)
+        if raw_model == "-":
             model = ""
+        elif raw_model.isdigit() and 1 <= int(raw_model) <= len(live_models):
+            model = live_models[int(raw_model) - 1]["id"]
+        else:
+            model = raw_model
         effort = _ask("  推理强度 (留空默认 / low / medium / high / xhigh / max)", cur_e)
         if effort not in antigravity_client.EFFORT_LEVELS:
             print("  [提示] 无效强度，使用默认。")
