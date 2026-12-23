@@ -325,7 +325,7 @@ def target_applicable(card: ProcedureCard, s: str) -> bool:
     elif ex == "local_id":
         return "blockidx" not in lo and not re.search(r"分歧|发散|diverg|分支|if\s*\(", lo) and bool(re.search(r"块内|线程号|线性|thread.?id|threadidx", lo))
     elif ex == "rowmajor_2d":
-        return ("行主序" in s or "按行存储" in s) and bool(re.search(r"下标|偏移|物理行跨度|pitch|宽", lo))
+        return bool(re.search(r"行主序|行优先|按行存储|row[- ]?major", lo)) and bool(re.search(r"下标|偏移|物理行跨度|pitch|宽", lo))
     elif ex == "divmod_1d":
         return bool(re.search(r"ndrange|局部大小|组号", lo)) and "全局" in s
     elif ex == "grid_dim_pair":
@@ -337,7 +337,7 @@ def target_applicable(card: ProcedureCard, s: str) -> bool:
     elif ex == "atomic_add":
         return "atomicadd" in lo and bool(re.search(r"旧值|初值|最终", s))
     elif ex == "gemm_naive_seq":
-        return ("行主序" in s) and ("内积" in s or "c=a" in lo or "矩阵" in s)
+        return bool(re.search(r"行主序|行优先|按行存储|row[- ]?major", lo)) and ("内积" in s or "c=a" in lo or "矩阵" in s)
     elif ex == "bank_mod":
         return "寄存器" in s and "mod" in lo and "warp0" not in lo
     elif ex == "smem_bank":
@@ -349,13 +349,13 @@ def target_applicable(card: ProcedureCard, s: str) -> bool:
     elif ex == "resident":
         return ("寄存器" in s or "register" in lo) and ("共享" in s or "shared" in lo)
     elif ex == "smem_only_resident":
-        return bool(re.search(r"仅按共享|只考虑共享|仅考虑共享|只按共享", s)) and "驻留" in s
+        return bool(re.search(r"仅按共享|只考虑共享|仅考虑共享|只按共享|仅受共享", s)) and bool(re.search(r"驻留|容纳|同时运行|并发.*块|最多.*块", s))
     elif ex == "gemm":
         return "roofline" not in lo
     elif ex == "gemm_smem":
         return ("共享内存" in s or "shared" in lo) and bool(re.search(r"子块|双缓冲|两套缓冲|矩阵乘", s))
     elif ex == "warp_div":
-        return bool(re.search(r"分歧|发散|diverg", lo)) and "threadidx" in lo
+        return bool(re.search(r"分歧|发散|diverg", lo)) and bool(re.search(r"threadidx|\blane\b|\btid\b|\btx\b", lo))
     elif ex == "conv_1d":
         return "输入向量" in s or bool(re.search(r"y\[\d+\]", lo))
     elif ex == "roofline":
@@ -493,6 +493,25 @@ def _eval_smem_bank(stem: str, num_banks: int):
         rounds = max(counts.values())
         g = math.gcd(cols, num_banks)
         trace = f"二维数组按列访问 [{rows}][{cols}] 第 {col} 列，每行 {cols} 个 4B 元素（字节步长 {cols*4} B，字步长 {cols}），gcd({cols}, {num_banks})={g}，32 个线程映射到 {len(counts)} 个 bank，最大冲突度={rounds} 路"
+        return rounds, trace
+
+    # Pattern A2: 1D strided 4-byte shared memory access smem[tid * s] / smem[s * tid]
+    m_1d = re.search(
+        r"\w+\s*\[\s*(?:(?:lane|threadidx\.x|tid|tx|t|i)\s*[*×]\s*(\d+)|(\d+)\s*[*×]\s*(?:lane|threadidx\.x|tid|tx|t|i))(?:\s*\+\s*(\d+))?\s*\]",
+        lo,
+    )
+    if m_1d and num_banks == 32 and re.search(r"float|int|uint32_t|int32_t|4\s*字节", lo) and not re.search(r"double|fp64|8\s*字节|half|fp16|2\s*字节", lo):
+        stride = int(m_1d.group(1) or m_1d.group(2))
+        off = int(m_1d.group(3) or 0)
+        ensure(stride > 0, "步长须为正")
+        words = [lane * stride + off for lane in range(32)]
+        counts = {}
+        for w in dict.fromkeys(words):
+            b = w % num_banks
+            counts[b] = counts.get(b, 0) + 1
+        rounds = max(counts.values())
+        g = math.gcd(stride, num_banks)
+        trace = f"一维 4B 共享内存步长访问 stride={stride}（偏移 {off}），gcd({stride}, {num_banks})={g}，32 个线程映射到 {len(counts)} 个 bank，最大冲突度={rounds} 路"
         return rounds, trace
 
     # Pattern B: lane ranges reading specific word addresses with broadcast
@@ -1125,6 +1144,19 @@ def build_multichoice_evidence(q: str) -> str:
             notes.append(
                 f"32-Bank 共享内存二维数组行访问精确核算（{arr_n}[{r2d}][{c2d}]，4字节/元素）："
                 f"线程 t 访问 {arr_n}[{row_i}][t]，字偏移步长 = 1，bank 号 = ({row_i}×{c2d}+t) % 32，32 个线程落入 32 个不同 bank，无冲突（0 路）！"
+            )
+    elif "bank" in stem_lo and re.search(r"float|int|uint32_t|int32_t|4\s*字节", stem_lo) and not re.search(r"double|fp64|8\s*字节|half|fp16|2\s*字节", stem_lo):
+        m_1ds = re.search(
+            r"(\w+)\s*\[\s*(?:(?:lane|threadidx\.x|tid|tx|t|i)\s*[*×]\s*(\d+)|(\d+)\s*[*×]\s*(?:lane|threadidx\.x|tid|tx|t|i))(?:\s*\+\s*(\d+))?\s*\]",
+            stem_lo,
+        )
+        if m_1ds:
+            arr1, st1, off1 = m_1ds.group(1), int(m_1ds.group(2) or m_1ds.group(3)), int(m_1ds.group(4) or 0)
+            g1 = math.gcd(st1, 32)
+            notes.append(
+                f"32-Bank 共享内存一维步长访问精确核算（{arr1}[t×{st1}+{off1}]，4字节/元素）："
+                f"bank 号 = (t×{st1}+{off1}) % 32，gcd({st1}, 32) = {g1}，"
+                + ("无冲突（0 路）！" if g1 == 1 else f"32 个线程映射至 {32//g1} 个 bank，产生 {g1} 路 Bank Conflict！")
             )
     if re.search(r"32\s*个?\s*bank", stem_lo) and re.search(r"每行.*(?:元素|步长|跨度)|第\s*t\s*行", stem_lo):
         cand_nums = sorted({int(x) for x in re.findall(r"\b(\d{1,4})\b", full) if 2 <= int(x) <= 2048})
