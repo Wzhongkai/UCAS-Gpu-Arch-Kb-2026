@@ -458,8 +458,7 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                 limit = 1600 if (spec and spec.multi) else 1400
             else:
                 limit = 900 if (spec and spec.multi) else 800
-            # In code-reading mode, keep Top ~3 concise RAG snippets (~1600 chars) so API rules are covered without diluting code attention!
-            cur_ctx = context[:1600].rsplit("\n", 1)[0] if (shared_ctx and len(context) > 1600) else context
+            cur_ctx = context
 
             def run_once(cur_prompt, allow_tool_hide):
                 nonlocal cur_ctx
@@ -543,9 +542,9 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                                     continue
                                 opt_ctx, opt_refs = rag.context_for_option_audit(
                                     stem_q, opt_txt, c=0,
-                                    max_refs=(3 if shared_ctx else 6),
-                                    budget=(1000 if shared_ctx else 3200),
-                                    per_snippet=(500 if shared_ctx else 1050),
+                                    max_refs=6,
+                                    budget=3200,
+                                    per_snippet=1050,
                                 )
                                 if not opt_ctx and not shared_ctx:
                                     continue
