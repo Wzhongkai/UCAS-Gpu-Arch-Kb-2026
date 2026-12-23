@@ -18,7 +18,7 @@ import codex_client
 import token_store
 
 CLI_PROVIDERS = ("antigravity", "codex", "none")
-AGY_DEFAULT_MODEL = "gemini-4-neon-high"
+AGY_DEFAULT_MODEL = ""
 CODEX_DEFAULT_MODEL = "6.2sol"
 BASE = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-flash"

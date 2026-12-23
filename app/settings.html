@@ -29,20 +29,23 @@
   <div id="agyConfig">
    <p class="muted" id="agyDesc"></p>
    <div class="pair">
-    <label>Antigravity 模型名称（默认 gemini-4-neon-high，留空跟随账号默认）<input id="agyModel" list="agyModels" value="gemini-4-neon-high" placeholder="默认 gemini-4-neon-high，留空跟随默认" autocomplete="off" spellcheck="false"></label>
+    <label>Antigravity 模型名称（留空跟随账号默认，全套餐通用）<input id="agyModel" list="agyModels" value="" placeholder="留空跟随账号默认（或选 gemini-helium-medium）" autocomplete="off" spellcheck="false"></label>
     <datalist id="agyModels">
-      <option value="gemini-4-neon-high"></option>
+      <option value="gemini-helium-medium"></option>
+      <option value="gemini-helium-high"></option>
       <option value="gemini-4-neon-medium"></option>
-      <option value="gemini-4-neon-low"></option>
-      <option value="gemini-4-hydrogen-high"></option>
+      <option value="gemini-4-neon-high"></option>
+      <option value="gemini-4-carbon-high"></option>
       <option value="gemini-4-hydrogen-medium"></option>
-      <option value="gemini-4-hydrogen-low"></option>
+      <option value="gemini-4-hydrogen-high"></option>
     </datalist>
     <label>推理强度（选填）<select id="agyEffort">
       <option value="">默认（跟随账号设置）</option>
-      <option value="low">低（low · 较快）</option>
+      <option value="low">低（low · 最快）</option>
       <option value="medium">中（medium）</option>
       <option value="high">高（high）</option>
+      <option value="xhigh">极高（xhigh）</option>
+      <option value="max">最高（max）</option>
     </select></label>
    </div>
    <div class="line">

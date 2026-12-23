@@ -190,7 +190,8 @@ def generate(d,q,context,notify=None,conf=None):
     if tool and isinstance(reply,str) and reply.strip().startswith('GEMM '):raise RuntimeError('工具请求后未生成答案')
     if not isinstance(reply,str) or not reply.split("</think>")[-1].split("<think>")[0].strip():raise RuntimeError('未收到正文')
     d['route']='antigravity'
-   except (RuntimeError,ValueError,OSError,http.client.HTTPException):
+   except (RuntimeError,ValueError,OSError,http.client.HTTPException) as exc:
+    print(f'[CLI] Antigravity 调用失败，自动降级：{exc}',file=sys.stderr,flush=True)
     reply=''
     cli_failed=True
   elif conf.has_codex:
@@ -202,7 +203,8 @@ def generate(d,q,context,notify=None,conf=None):
     if tool and isinstance(reply,str) and reply.strip().startswith('GEMM '):raise RuntimeError('工具请求后未生成答案')
     if not isinstance(reply,str) or not reply.split("</think>")[-1].split("<think>")[0].strip():raise RuntimeError('未收到正文')
     d['route']='codex'
-   except (RuntimeError,ValueError,OSError,http.client.HTTPException):
+   except (RuntimeError,ValueError,OSError,http.client.HTTPException) as exc:
+    print(f'[CLI] Codex 调用失败，自动降级：{exc}',file=sys.stderr,flush=True)
     reply=''
     cli_failed=True
 
@@ -217,7 +219,8 @@ def generate(d,q,context,notify=None,conf=None):
     if tool and isinstance(reply,str) and reply.strip().startswith('GEMM '):raise RuntimeError('工具请求后未生成答案')
     if not isinstance(reply,str) or not reply.split("</think>")[-1].split("<think>")[0].strip():raise RuntimeError('未收到正文')
     d['route']=ds_route
-   except (RuntimeError,ValueError,OSError,http.client.HTTPException):
+   except (RuntimeError,ValueError,OSError,http.client.HTTPException) as exc:
+    print(f'[API] DeepSeek 调用失败，自动降级：{exc}',file=sys.stderr,flush=True)
     reply=''
     ds_failed=True
 

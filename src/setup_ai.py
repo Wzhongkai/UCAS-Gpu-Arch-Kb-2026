@@ -102,11 +102,11 @@ def _interactive(args):
     if pick == "1":
         cur_m = providers.current().agy_model or providers.AGY_DEFAULT_MODEL
         cur_e = providers.current().agy_effort
-        print("  推荐模型: gemini-4-neon-high, gemini-4-neon-medium, gemini-4-hydrogen-high（输入 - 清空跟随账号默认）")
+        print("  推荐模型: 留空跟随账号默认（全套餐通用），或填 gemini-helium-medium / gemini-helium-high / gemini-4-neon-medium / gemini-4-neon-high（输入 - 清空）")
         model = _ask("  Antigravity 模型名称", cur_m)
         if model == "-":
             model = ""
-        effort = _ask("  推理强度 (留空默认 / low / medium / high)", cur_e)
+        effort = _ask("  推理强度 (留空默认 / low / medium / high / xhigh / max)", cur_e)
         if effort not in antigravity_client.EFFORT_LEVELS:
             print("  [提示] 无效强度，使用默认。")
             effort = ""

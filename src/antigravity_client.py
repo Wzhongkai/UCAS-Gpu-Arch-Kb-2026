@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 
-EFFORT_LEVELS = ("", "low", "medium", "high")
+EFFORT_LEVELS = ("", "low", "medium", "high", "xhigh", "max")
 root = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
 
 _active_lock = threading.Lock()
@@ -154,7 +154,7 @@ def list_models(timeout=15):
 
 
 def chat(prompt, user, emit=None, model="", effort="", timeout=180):
-    """Run a single non-interactive turn via `agy -p ... --output-format stream-json`."""
+    """Run a single non-interactive turn via `agy --input-format stream-json --output-format stream-json`."""
     global _active_proc
     exe = find_cli()
     if not exe:
@@ -166,21 +166,35 @@ def chat(prompt, user, emit=None, model="", effort="", timeout=180):
         f"[题目与资料]\n{user}"
     )
 
-    # Always pipe the full prompt via stdin so there is no command-line length limit or quoting issue.
+    # Resolve --model / --effort conflict: agy model slugs already embed effort suffix (-low/-medium/-high/-xhigh/-max).
+    eff_model = (model or "").strip()
+    eff_level = (effort or "").strip().lower()
+    if eff_model:
+        m_suf = re.match(r"^(.*)-(low|medium|high|xhigh|max)$", eff_model, re.I)
+        if m_suf:
+            if eff_level:
+                eff_model = f"{m_suf.group(1)}-{eff_level}"
+                eff_level = ""
+            else:
+                eff_level = ""
+
+    # Use official headless streaming stdin protocol: no CLI length limit or quoting issues.
     cmd = [
         exe,
+        "--input-format", "stream-json",
         "--output-format", "stream-json",
         "--disable-slash-commands",
         "--print-timeout", f"{int(timeout)}s",
     ]
-    if model:
-        cmd.extend(["--model", model])
-    if effort:
-        cmd.extend(["--effort", effort])
+    if eff_model:
+        cmd.extend(["--model", eff_model])
+    if eff_level:
+        cmd.extend(["--effort", eff_level])
 
     with tempfile.TemporaryDirectory(prefix="gpu-agy-") as tmpdir:
         proc = None
         timed_out = False
+        stderr_chunks = []
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -193,9 +207,26 @@ def chat(prompt, user, emit=None, model="", effort="", timeout=180):
             with _active_lock:
                 _active_proc = proc
 
+            def _drain_stderr():
+                if proc.stderr is None:
+                    return
+                total = 0
+                try:
+                    for chunk in iter(lambda: proc.stderr.read(4096), b""):
+                        if total < 16384:
+                            stderr_chunks.append(chunk)
+                            total += len(chunk)
+                except OSError:
+                    pass
+
+            err_thread = threading.Thread(target=_drain_stderr, daemon=True)
+            err_thread.start()
+
             if proc.stdin is not None:
                 try:
-                    proc.stdin.write((combined + "\n").encode("utf-8"))
+                    msg_obj = {"event": "user", "message": {"content": combined}}
+                    proc.stdin.write((json.dumps(msg_obj, ensure_ascii=False) + "\n").encode("utf-8"))
+                    proc.stdin.flush()
                     proc.stdin.close()
                 except OSError:
                     pass
@@ -246,6 +277,7 @@ def chat(prompt, user, emit=None, model="", effort="", timeout=180):
                         resp = res.get("response")
                         if isinstance(resp, str) and resp.strip():
                             final_text = resp
+                        break
                     elif obj.get("status") and "response" in obj:
                         got_result = True
                         status = str(obj.get("status") or "").upper()
@@ -254,31 +286,28 @@ def chat(prompt, user, emit=None, model="", effort="", timeout=180):
                         resp = obj.get("response")
                         if isinstance(resp, str) and resp.strip():
                             final_text = resp
+                        break
             finally:
                 watchdog.cancel()
 
-            stderr_bytes = b""
-            if proc.stderr is not None:
-                try:
-                    stderr_bytes = proc.stderr.read(8192)
-                except OSError:
-                    pass
             try:
                 rc = proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 _kill_proc(proc)
                 rc = -1
+            err_thread.join(timeout=1)
+            stderr_bytes = b"".join(stderr_chunks)
 
             if timed_out:
                 raise RuntimeError("等待 Antigravity 响应超时。")
             if err_msg:
-                raise RuntimeError(f"Antigravity 执行失败：{err_msg[:140]}")
+                raise RuntimeError(f"Antigravity 执行失败：{err_msg[:200]}")
 
             reply = final_text or text
             if rc != 0 and not reply.strip():
                 err_txt = stderr_bytes.decode("utf-8", errors="replace").strip()
                 first_line = err_txt.splitlines()[-1] if err_txt else f"退出码 {rc}"
-                raise RuntimeError(f"Antigravity 请求失败：{first_line[:140]}")
+                raise RuntimeError(f"Antigravity 请求失败：{first_line[:200]}")
             if not reply.strip():
                 raise RuntimeError("Antigravity 未返回有效正文。" if got_result else "Antigravity 连接中断，未收到回答。")
             return reply

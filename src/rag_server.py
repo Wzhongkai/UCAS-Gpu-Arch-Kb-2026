@@ -266,10 +266,6 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
 
     def generate_rag_8k(d, q, context, notify=None, conf=None):
         conf = conf or providers.current()
-        # Keep online providers (Antigravity / Codex / DeepSeek) untouched via original engine.generate
-        if _has_online(conf):
-            return orig_generate(d, q, context, notify=notify, conf=conf)
-
         spec = choice_output.question(q, d.get("spec"))
 
         if not engine.lock.acquire(False):
@@ -281,9 +277,78 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
             tool = d.get("gemm")
             proof = tool.get("proof", "") if tool else ""
             verified = tool.get("pick", "") if tool else ""
-            d["route"] = "offline"
+
+            # ---- Tier 1 (Antigravity / Codex) & Tier 2 (DeepSeek) Online Route ----
+            # If online fails, fall cleanly into our optimized 8K + Procedure Solver local path below!
+            online_failed = False
+            if _has_online(conf):
+                brief_online = bool(d.get("brief")) and choice
+                o_prompt, o_dir = choice_output.messages(spec, brief_online, q)
+                o_prompt = o_prompt + gemm_tool.message(tool)
+                o_emit = notify
+                if tool and notify:
+                    def o_emit(event):
+                        if "partial" not in event:
+                            notify(event)
+                o_checked = ("\n【本机矩阵工具】\n" + proof) if proof else ""
+                o_user = ("资料\n" + context + "\n题目\n" + q + o_checked + "\n" + o_dir).replace("<|", "〈|").replace("<think>", "")
+                o_reply = ""
+                cli_failed = False
+
+                if getattr(conf, "has_antigravity", False):
+                    try:
+                        if notify:
+                            notify(dict(route="antigravity"))
+                        o_reply = providers.chat_antigravity(conf, o_prompt, o_user, o_emit)
+                        if not isinstance(o_reply, str) or not o_reply.split("</think>")[-1].split("<think>")[0].strip():
+                            raise RuntimeError("未收到正文")
+                        d["route"] = "antigravity"
+                    except (RuntimeError, ValueError, OSError, http.client.HTTPException) as exc:
+                        print(f"[CLI] Antigravity 调用失败，自动降级：{exc}", file=sys.stderr, flush=True)
+                        o_reply = ""
+                        cli_failed = True
+                elif getattr(conf, "has_codex", False):
+                    try:
+                        if notify:
+                            notify(dict(route="codex"))
+                        o_reply = providers.chat_codex(conf, o_prompt, o_user, o_emit)
+                        if not isinstance(o_reply, str) or not o_reply.split("</think>")[-1].split("<think>")[0].strip():
+                            raise RuntimeError("未收到正文")
+                        d["route"] = "codex"
+                    except (RuntimeError, ValueError, OSError, http.client.HTTPException) as exc:
+                        print(f"[CLI] Codex 调用失败，自动降级：{exc}", file=sys.stderr, flush=True)
+                        o_reply = ""
+                        cli_failed = True
+
+                if not o_reply and getattr(conf, "has_deepseek", False):
+                    try:
+                        ds_route = "deepseek_fallback" if cli_failed else "deepseek"
+                        if notify:
+                            notify(dict(route=ds_route))
+                        o_reply = providers.chat_deepseek(conf, o_prompt, o_user, o_emit)
+                        if not isinstance(o_reply, str) or not o_reply.split("</think>")[-1].split("<think>")[0].strip():
+                            raise RuntimeError("未收到正文")
+                        d["route"] = ds_route
+                    except (RuntimeError, ValueError, OSError, http.client.HTTPException) as exc:
+                        print(f"[API] DeepSeek 调用失败，自动降级：{exc}", file=sys.stderr, flush=True)
+                        o_reply = ""
+
+                if o_reply:
+                    if "</think>" in o_reply:
+                        o_reply = o_reply.split("</think>")[-1]
+                    o_reply = o_reply.split("<think>")[0].strip()
+                    if not choice:
+                        return choice_output.open_answer(o_reply, q)
+                    res_o, err_o = choice_output.normalize(o_reply, spec)
+                    if verified and (err_o or not res_o.endswith("最终答案 " + verified)):
+                        return "矩阵验算已校正模型选项。\n" + proof + "\n最终答案 " + verified
+                    return res_o if not err_o else (res_o + "\n（" + err_o + "，请核对题干和选项。）\n最终答案 待核对").strip()
+                online_failed = True
+
+            # ---- Tier 3: Optimized Local 4B 8K + Procedure Solver + Pass-2 Audit ----
+            d["route"] = "fallback" if online_failed else "offline"
             if notify:
-                notify(dict(route="offline"))
+                notify(dict(route=d["route"]))
             engine.start()
 
             # ---- Procedure Retrieval + Constrained Tagging + Deterministic Verification Layer ----

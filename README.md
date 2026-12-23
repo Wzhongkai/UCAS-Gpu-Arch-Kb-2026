@@ -29,7 +29,7 @@ cd UCAS-Gpu-Arch-Kb-2026
 ```
 
 ### 2. 一键自动识别启动（推荐，全平台通用）
-仓库根目录提供单一自动识别脚本 **`run.py`**，自动判断 Windows / macOS / Linux 及硬件加速（Vulkan / Metal / CPU）；**首次运行若缺少依赖或模型会自动拉起配置向导**：
+仓库根目录提供单一自动识别脚本 **`run.py`**，自动判断 Windows / macOS / Linux 及硬件加速（Vulkan / Metal / CPU）；**首次运行若缺少依赖或模型会自动拉起配置向导**（若终端里没有 `python` 命令，可换用 `python3 run.py` 或 Windows 下的 `py -3 run.py`）：
 ```bash
 python run.py              # 自动识别平台：首次自动配置，随后直接启动知识库
 python run.py setup        # 显式运行环境与模型配置（Windows 独显加 --gpu，只用在线 AI 加 --skip-4b）

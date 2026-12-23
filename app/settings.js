@@ -87,7 +87,7 @@ async function refresh(init=false){
   try{detail=JSON.parse(localStorage.getItem('gpu23-detail-v3'))??'auto'}catch{}
   $(detail==='normal'?'standard':detail==='brief'?'brief':'automatic').checked=true;
   const agy=cfg.antigravity||{};
-  $('agyModel').value=agy.model!==undefined?agy.model:'gemini-4-neon-high';
+  $('agyModel').value=agy.model!==undefined?agy.model:'';
   $('agyEffort').value=agy.effort||'';
   const cdx=cfg.codex||{};
   $('codexModel').value=cdx.model!==undefined?cdx.model:'6.2sol';
