@@ -398,7 +398,7 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                 # Claim-anchored + textbook-grounded + symmetric-rigor multi-choice prompt
                 direction = "本题反向设问，选出错误或不符合要求的选项。" if spec.negative else "选出所有符合题意的正确选项。"
                 top_rule = (
-                    "最高原则：以【公共代码/背景材料】与当前题干并列为最高依据（若小题或选项明确提出假设性改动，如“若改为…/若删掉…”，则按改动后的逻辑推演）；外部参考资料仅作 API 语义补充，若与代码或题干冲突一律以代码与题干为准！"
+                    "优先级铁律：当前小题的提问对象、指定参数与假设性改动（如“若改为…/若删掉…”）为最高依据 > 【公共代码/背景材料】中的真实实现 > 外部概念参考（仅补充 API 语义，绝不覆盖小题与代码）。"
                     if shared_ctx
                     else "最高原则：若资料原文已直接支持或与选项表述语义一致，必须判 => 正确，严禁推翻资料原文去钻牛角尖！"
                 )
@@ -422,7 +422,7 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
             elif re.search(r"编程题|补全|代码|Ascend\s*C|核函数|片段", q, re.I):
                 main_prompt += " 请按小问顺序紧凑作答，直接给出关键推导、数值结论、完整可运行代码与 Host 调用，不要写重复小结或多余装饰标题，确保全部小问完整输出。"
             if shared_ctx:
-                main_prompt += " 本题为代码阅读题，以【公共代码/背景材料】与当前题干并列为最高依据（若小题明确提出假设改动则按改动后执行），不要被参考资料中其他例题的数字带偏；涉及循环或下标时请先逐项列出边界与关键算式再选字母。"
+                main_prompt += " 优先级：当前小题的提问对象、指定块/线程号与假设改动 > 【公共代码/背景材料】中的真实代码 > 外部概念参考（仅补充 API 语义）。答题时先锁定当前小题到底在问什么（整块还是单线程、哪个块/下标、有无假设改动），再回看代码逐行列出边界与关键算式，最后选字母。"
             prompt = main_prompt + gemm_tool.message(tool) + (calc_tool.message(calc_on, q) if calc_on else "")
 
             def build_txt(mat, cur_prompt):
@@ -432,13 +432,12 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                 if calc_proof:
                     checked += "\n【本机精确计算器】\n" + calc_proof
                 q_safe = procedure_rag.protect_math_text(q)
-                # When shared_ctx is present, keep [code -> sub-question] directly adjacent as one unified question
-                # AND keep [system + code] as the exact fixed prefix for 100% KV cache reuse!
+                # 3-tier priority: [Current Question (highest, recency)] > [Shared Code (highest ref, KV-cached prefix)] > [External RAG (lowest, <=650 chars)]
                 if shared_ctx:
                     user = (
-                        f"题目（公共代码与背景）\n{shared_ctx}\n\n"
-                        f"当前小题与选项\n{q_safe}{checked}\n\n"
-                        f"概念参考（仅补充 API 语义，数字与逻辑一律以题目代码和小题为准）\n{mat}\n"
+                        f"【专属参考代码（权重高于外部资料，低于当前题目）】\n{shared_ctx}\n\n"
+                        f"【外部概念参考（最低权重，仅补充 API 语义）】\n{mat}\n\n"
+                        f"【当前题目（最高权重，提问对象、指定参数与假设改动以本题为准）】\n{q_safe}{checked}\n"
                         f"{directive}"
                     ).replace("<|", "〈|").replace("<think>", "")
                 else:
