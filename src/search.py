@@ -10,7 +10,7 @@ def fold(s):
 def canon(s):
  s=re.sub(r'^\s*(?:\d+(?:\.\d+)*[、.．]\s*|[【\[(（]?(?:单选题?|多选题?)[】\])）]?\s*)','',s)
  return fold(s).strip('.,?!。！？;:')
-negative=re.compile(r'不正确|错误的|选错项|不准确|不适用|不对的是|不可能|不一致的是|有误的是|以外|哪一项为假|不包含|错误项|哪.{0,6}错误|不成立|不属于|不符合|不恰当|有误|不合适|不包括|不合理|有问题|可能破坏|哪.{0,4}不能|\b(?:false|incorrect|except|wrong|invalid|not\s+(?:true|correct|valid|appropriate))\b',re.I)
+negative=re.compile(r'不正确|错误的|选错项|不准确|不适用|不对的是|不可能|不一致的是|有误的是|以外|哪一项为假|不包含|错误项|哪.{0,6}错误|不成立|不属于|不符合|不恰当|有误|不合适|不包括|不合理|有问题|可能破坏|哪.{0,4}不能|\b(?:false|incorrect|except|wrong|invalid|not\s+(?:(?:a|an)\s+)?(?:true|correct|valid|appropriate))\b',re.I)
 # Select a consecutive answer suffix. Earlier source labels stay in the stem.
 _token=r'(?:\(([A-Ha-h])\)|\[([A-Ha-h])\]|([A-Ha-h])[.、:)\]])[ \t]*'
 _rows=re.compile(r'^[ \t]*'+_token,re.M)

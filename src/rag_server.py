@@ -29,6 +29,8 @@ if str(SRC_DIR) not in sys.path:
 import choice_output
 import cann_reason
 import cuda_cards
+import course_checks
+import course_notes
 import engine
 import gemm_tool
 import procedure_rag
@@ -356,7 +358,13 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
             d["route"] = "fallback" if online_failed else "offline"
             if notify:
                 notify(dict(route=d["route"]))
-            # Only a unique compatible numeric option may bypass generation.
+            # Shared material bypasses the HTTP direct-answer branch. Respect explicit explanation requests otherwise.
+            if shared_ctx and PROC_MODE == "auto" and choice and not verified:
+                check = course_checks.solve(search.parse(q), shared_ctx)
+                if check:
+                    if notify:
+                        notify(dict(partial=check["answer"]))
+                    return check["answer"]
             cann_case = "【CANN 解题模板】" in context
             cuda_case = "【CUDA 代码阅读】" in context
             if cuda_case and PROC_MODE == "auto" and choice and not verified:
@@ -570,7 +578,7 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                                     per_snippet=1050,
                                     course_only=not (cann_case or cuda_case),
                                 )
-                                if cann_case or cuda_case:
+                                if cann_case or cuda_case or "【课程要点·" in cur_ctx:
                                     opt_ctx = cur_ctx + "\n" + opt_ctx[:450]
                                 if not opt_ctx and not shared_ctx:
                                     continue
@@ -650,19 +658,38 @@ def patch_search_rag():
     """Patch search.init, search.find, search.parse (superscript protection), and search.context."""
     orig_init = search.init
     orig_parse = search.parse
+    orig_query = search.query
 
     def parse_protected(q):
         return orig_parse(procedure_rag.protect_math_text(q))
 
     @functools.lru_cache(256)
     def find_with_rag(q, kind="", c=0):
-        return rag.hybrid_find(q, kind=kind, c=c)
+        hits = rag.hybrid_find(q, kind=kind, c=c)
+        if PROC_MODE == "auto" and not c and kind in ("", "考点"):
+            parsed = search.parse(q)
+            ids = [f"gpu-note-{i}" for i in course_notes.matching(parsed["stem"] if parsed else q)]
+            notes = [k for k in ids if k in search.records]
+            if notes:
+                return notes + list(hits)
+        return hits
+
+    def query_with_checks(d):
+        result = orig_query(d)
+        if PROC_MODE == "auto" and result.get("choice"):
+            check = course_checks.solve(result["choice"], d.get("shared_ctx", ""))
+            if check:
+                result.update(rule=check, guide=None)
+        return result
 
     def init_with_rag(path):
         rag._lex_find.cache_clear()
         orig_init(path)
         find_with_rag.cache_clear()
         loaded = rag.init(use_gpu_emb=False)
+        for i in range(len(course_notes.CARDS)):
+            note = course_notes.record(i)
+            search.records[note["id"]] = note
         proc_idx = procedure_rag.get_index(ROOT, embed_fn=rag._embed_query if loaded else None)
         print(
             f"[RAG] Hybrid index loaded={loaded} (records={len(search.records)}) | "
@@ -674,6 +701,31 @@ def patch_search_rag():
         return context_with_rag(q, c, brief, max_refs, shared)
 
     def context_with_rag(q, c=0, brief=False, max_refs=12, shared=""):
+        parsed = search.parse(q)
+        if PROC_MODE == "auto" and parsed:
+            check = course_checks.solve(parsed, shared)
+            if check:
+                spec = dict(labels="".join(o["letter"] for o in parsed["options"]),
+                            multi=parsed["multiple"], negative=parsed["selectFalse"])
+                return dict(spec=spec, brief=False, gemm=None, rule=check, directive="",
+                            context=check["answer"], sources=[])
+        res = base_context(q, c, brief, max_refs, shared)
+        if PROC_MODE == "auto" and not res.get("rule"):
+            stem = parsed["stem"] if parsed else q
+            # Keep the complete worked example (including option-audit evidence)
+            # when the retrieved OpenACC launch configuration already matches.
+            params = re.findall(r"\bnum_(?:gangs|workers)\s*\(\s*\d+\s*\)", stem, re.I)
+            if params and all(search.fold(t) in search.fold(res["context"]) for t in params):
+                return res
+            note = course_notes.lookup(stem)
+            if note:
+                if parsed:
+                    res["context"] = note + "\n" + res["context"][:4800-len(note)-1]
+                else:
+                    res["context"] = note + "\n" + res["context"]
+        return res
+
+    def base_context(q, c, brief, max_refs, shared):
         # API names and examples inside distractors do not make a conceptual MCQ a code exercise.
         parsed = search.parse(q)
         use_cards = bool(shared or not parsed or re.search(
@@ -731,6 +783,7 @@ def patch_search_rag():
         return res
 
     search.parse = parse_protected
+    search.query = query_with_checks
     search.init = init_with_rag
     search.context = context_with_rag
     search.context_shared = context_shared
@@ -738,7 +791,7 @@ def patch_search_rag():
 
 
 def main():
-    server.version = 25  # Do not reuse a pre-card process with in-memory records.
+    server.version = 27  # Do not reuse a pre-card process with in-memory records.
     exe_path, backend, vk_dev, vram_mib = detect_gpu_runtime()
     patch_search_rag()
     patch_engine_8k_gpu(exe_path, vk_dev, backend=backend, vram_mib=vram_mib)
