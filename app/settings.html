@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设置 · GPU 架构与编程</title>
+<link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/settings.css">
+<script defer src="/settings.js"></script>
+</head>
+<body>
+<header><div class="prefs top">
+ <div class="logo"><svg viewBox="0 0 38 38" width="34" height="34" fill="none" aria-hidden="true"><rect x="1" y="1" width="36" height="36" rx="9" fill="#0b766d"/><path d="M10 10h8v8h-8zm10 0h8v8h-8zm-10 10h8v8h-8z" fill="white"/><path fill="#7ae8c5" d="M20 20h8v8h-8z"/></svg>GPU 架构与编程</div>
+ <div class="right"><button id="back" type="button">返回知识库</button></div>
+</div></header>
+<main class="prefs">
+ <h1>设置</h1>
+ <p class="intro">自动降级顺序：<strong>1. 本机 CLI（Antigravity / Codex 二选一）→ 2. DeepSeek（备用在线）→ 3. 本机模型（离线兜底）</strong>。<span id="routeSummary"></span></p>
+ <div id="status" role="status" hidden></div>
+ <div id="content" hidden>
+
+ <section class="panel" id="cliPanel">
+  <div class="apart"><h2>1. 本机 CLI 工具（首选 · 二选一）</h2><span class="tag" id="cliPriority">检测中</span></div>
+  <p class="muted">从 Antigravity CLI（<code>agy</code>）与 OpenAI Codex CLI（<code>codex</code>）中任选其一作为第一优先级，共享本机登录态，无需填写 API Key；也可通过命令行运行 <code>配置AI.bat</code>（Windows）或 <code>配置AI_Mac.command</code>（macOS）完成初始化。未安装、未登录或超时时自动降级到 DeepSeek / 本机模型。</p>
+
+  <div class="pair" role="radiogroup" aria-label="首选 CLI 二选一">
+   <label class="tile"><input type="radio" id="cliAgy" name="cliChoice" value="antigravity"><span><strong>Antigravity CLI（agy）</strong><em id="agyBadge">检测中</em><small>共享反重力客户端登录态，支持 Gemini 4 系列模型。</small></span></label>
+   <label class="tile"><input type="radio" id="cliCodex" name="cliChoice" value="codex"><span><strong>OpenAI Codex CLI（codex）</strong><em id="codexBadge">检测中</em><small>共享本机 codex login / OPENAI_API_KEY，支持 GPT-5 / Codex / o 系列模型。</small></span></label>
+  </div>
+
+  <div id="agyConfig">
+   <p class="muted" id="agyDesc"></p>
+   <div class="pair">
+    <label>Antigravity 模型名称（默认 gemini-4-neon-high，留空跟随账号默认）<input id="agyModel" list="agyModels" value="gemini-4-neon-high" placeholder="默认 gemini-4-neon-high，留空跟随默认" autocomplete="off" spellcheck="false"></label>
+    <datalist id="agyModels">
+      <option value="gemini-4-neon-high"></option>
+      <option value="gemini-4-neon-medium"></option>
+      <option value="gemini-4-neon-low"></option>
+      <option value="gemini-4-hydrogen-high"></option>
+      <option value="gemini-4-hydrogen-medium"></option>
+      <option value="gemini-4-hydrogen-low"></option>
+    </datalist>
+    <label>推理强度（选填）<select id="agyEffort">
+      <option value="">默认（跟随账号设置）</option>
+      <option value="low">低（low · 较快）</option>
+      <option value="medium">中（medium）</option>
+      <option value="high">高（high）</option>
+    </select></label>
+   </div>
+   <div class="line">
+    <button class="primary" id="agyEnable">启用 Antigravity 并保存</button>
+    <button id="agyTest">测试连接</button>
+    <button id="agyList">获取模型列表</button>
+    <button id="agyDisable" class="subtle" hidden>停用 CLI</button>
+   </div>
+  </div>
+
+  <div id="codexConfig" hidden>
+   <p class="muted" id="codexDesc"></p>
+   <div class="pair">
+    <label>Codex 模型名称（默认 6.2sol，留空跟随本机 codex 默认配置）<input id="codexModel" list="codexModels" value="6.2sol" placeholder="默认 6.2sol，留空跟随默认" autocomplete="off" spellcheck="false"></label>
+    <datalist id="codexModels">
+      <option value="6.2sol"></option>
+      <option value="gpt-5.3-codex"></option>
+      <option value="gpt-5.2-codex"></option>
+      <option value="gpt-5.1-codex-mini"></option>
+      <option value="o4-mini"></option>
+      <option value="o3"></option>
+    </datalist>
+    <label>推理强度（选填）<select id="codexEffort">
+      <option value="">默认（跟随 codex 配置）</option>
+      <option value="low">低（low · 较快）</option>
+      <option value="medium">中（medium）</option>
+      <option value="high">高（high）</option>
+      <option value="xhigh">极高（xhigh）</option>
+    </select></label>
+   </div>
+   <div class="line">
+    <button class="primary" id="codexEnable">启用 Codex 并保存</button>
+    <button id="codexTest">测试连接</button>
+    <button id="codexList">获取推荐模型</button>
+    <button id="codexDisable" class="subtle" hidden>停用 CLI</button>
+   </div>
+  </div>
+
+  <p id="cliMsg" class="msg" aria-live="polite"></p>
+ </section>
+
+ <section class="panel" id="cloud">
+  <div class="apart"><h2>2. DeepSeek（备用在线）</h2><span class="tag" id="priority">尚未配置</span></div>
+  <p class="muted">当首选本机 CLI（Antigravity / Codex）不可用、未登录或请求失败时自动使用 DeepSeek。断网或 DeepSeek 也失败时，本题自动在本机解答。下一题会重新按优先级尝试。</p>
+  <div class="pair">
+    <label>DeepSeek 模型名称<input id="remote" list="models" value="deepseek-flash" autocomplete="off" spellcheck="false"></label>
+    <datalist id="models"><option value="deepseek-flash"></option><option value="deepseek-v4-pro"></option></datalist>
+    <label>API Key<input type="password" id="key" placeholder="填写个人密钥" autocomplete="off" spellcheck="false"></label>
+  </div>
+  <label class="check"><input id="save" type="checkbox"><span>在此电脑记住 DeepSeek 密钥，下次启动时自动作为备用（Windows 用户级加密 / Mac·Linux 仅当前用户可读）。</span></label>
+  <label class="check"><input id="consent" type="checkbox"><span>我同意将需要在线解答的题目、验算结果和参考资料发给 api.deepseek.com，可能产生费用。</span></label>
+  <div class="line">
+    <button class="primary" id="enable">应用设置</button>
+    <button id="test">获取模型列表</button>
+    <button id="dsDisable" class="subtle" hidden>停用</button>
+    <button id="forget" class="subtle" hidden>清除密钥</button>
+  </div>
+  <p id="cloudMsg" class="msg" aria-live="polite"></p>
+ </section>
+
+ <section class="panel">
+  <div class="apart"><h2>3. 本机模型（离线兜底）</h2><span class="tag" id="ready">4B · 8K</span></div>
+  <p class="muted" id="usage">离线或所有在线模型均不可用时自动兜底。统一使用 Qwen3 4B（完整 8K / 8192 上下文），无需下载 8B；如需离线使用可运行「下载本机模型」脚本（约 2.33 GiB）。</p>
+  <div class="pair" role="radiogroup" aria-label="本机离线兜底模型">
+   <label class="tile"><input type="radio" id="cpu4" name="size" value="4B" checked><span><strong>Qwen3 4B · 8K 上下文</strong><em>默认兜底</em><small>Instruct 2507 · Q4_K_M · 约 2.33 GiB</small><small>单选、多选与问答统一使用 4B + 完整 8K 上下文，无需 8B。</small></span></label>
+  </div>
+  <div class="line"><button id="unload">释放模型内存</button></div>
+  <p id="localMsg" class="msg" aria-live="polite"></p>
+ </section>
+
+ <section class="panel">
+  <h2>选择题解答</h2><p class="muted">先核对关键事实或公式，末行给选项。识别到的同题和公式会直接在本机核对。</p>
+  <div class="pair" role="radiogroup" aria-label="选择题解答方式">
+   <label class="tile auto"><input type="radio" name="detail" id="automatic" value="auto"><span><strong>自动选择</strong><em>默认</em><small>在线模型（Antigravity / Codex / DeepSeek）与本机 4B/8B 均提供完整 8K 资料上下文（单选 3600 字 / 多选 4800 字）。在线均失败时自动回退本机。</small></span></label>
+   <label class="tile"><input type="radio" name="detail" id="standard"  value="normal"><span><strong>普通解答</strong><small>提供较完整参考资料，适合多选、反向题、代码题与编程题。</small></span></label>
+   <label class="tile"><input type="radio" name="detail" id="brief" value="brief"><span><strong>选择题短答</strong><small>单选题优先用一句话概括依据（多选题始终保持完整上下文）。</small></span></label>
+  </div>
+  <p class="msg" id="briefMsg" aria-live="polite">选择后自动保存到当前浏览器。「另请模型解释」始终提供普通解答。</p>
+ </section>
+ </div>
+ <p class="end">已打开的题目和练习会保留在原标签页。</p>
+</main>
+</body></html>

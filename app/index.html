@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>GPU 架构与编程 · 选择题知识库</title><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="katex/katex.min.css"><script defer src="katex/katex.min.js"></script><script defer src="calc.js"></script><script defer src="main.js"></script></head>
+<body><header><div class="wrap top">
+<div class="logo"><svg viewBox="0 0 38 38" width="34" height="34" fill="none" aria-hidden="true"><rect x="1" y="1" width="36" height="36" rx="9" fill="#0b766d"/><path d="M10 10h8v8h-8zm10 0h8v8h-8zm-10 10h8v8h-8z" fill="white"/><path fill="#7ae8c5" d="M20 20h8v8h-8z"/></svg>GPU 架构与编程</div>
+<nav><button data-mode="search" class="on">检索</button><button data-mode="videos">NVIDIA 专题</button><button data-mode="practice">选择题练习</button><button data-mode="calc">公式计算</button></nav>
+<div class="right"><a id="settings" href="/settings?from=home" target="_blank" rel="noopener" title="在新标签页打开设置" hidden>设置 <span aria-hidden="true">↗</span></a><button id="stop" class="ghost">退出服务</button></div></div></header>
+<main class="wrap"><section id="recovery" class="panel" hidden><h2>备用检索</h2><p>请选择便携包中的 knowledge.sqlite3。这里可离线查资料、看原页和练习。要使用模型，请直接双击启动程序。</p><input type="file" id="pick" accept=".sqlite3,.db"></section>
+<section id="search">
+<div class="panel head"><div class="entry"><textarea id="q" rows="2" aria-label="输入题目或关键词" placeholder="粘贴题干和 A、B、C、D 选项，或输入中英文关键词。计算题自动验算，支持 05:16 跳页"></textarea><div class="submit"><button type="button" class="primary" id="go" title="检索资料并解答。Ctrl + Enter 只查资料" aria-keyshortcuts="Enter Control+Enter">检索</button></div></div>
+<div id="samples" class="line"><span>快速查找</span><button data-query="warp divergence">Warp 分歧</button><button data-query="bank conflict">Bank 冲突</button><button data-query="Triton">Triton</button><button data-query="Orin 统一内存">Orin 统一内存</button><button data-query="05:16">05:16</button><span class="tip">Shift + Enter 换行　/ 聚焦</span></div>
+</div>
+<div class="filters"><div id="tabs"></div><select id="chapter" aria-label="按章节筛选"></select></div>
+<div id="judgment" hidden></div><div class="results"><aside class="panel"><div class="apart sub"><b id="count">资料</b><small id="range"></small></div><div id="list"></div><div class="apart" id="pages"><button id="prev">上一组</button><button id="next">下一组</button></div></aside><article class="panel" id="detail">正在打开知识库…</article></div></section>
+<section id="videos" hidden></section><section id="practice" hidden></section><section id="calc" hidden></section>
+<p id="summary"></p></main>
+<dialog id="zoom"><div class="apart"><b>原图 · 点击图片切换尺寸</b><button data-close="zoom">关闭 ×</button></div><div class="scroll"><img id="large" alt="资料原图"></div></dialog>
+<dialog id="confirm"><h2 id="ctitle"></h2><p id="cbody"></p><div class="line"><button class="primary" id="yes">确认</button><button data-close="confirm">取消</button></div></dialog><div id="toast" hidden role="status"></div>
+</body></html>
