@@ -15,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.request
 import zipfile
@@ -25,61 +26,103 @@ MODELS_DIR = ROOT / "models"
 SRC_DIR = ROOT / "src"
 sys.path.insert(0, str(SRC_DIR))
 
+# Verified official ggml-org/llama.cpp prebuilt tag containing win-cpu-x64.zip, win-vulkan-x64.zip, ubuntu-x64.tar.gz, macos-arm64.tar.gz
+FALLBACK_LLAMA_TAG = "b13640"
+
 
 def step(msg):
     print(f"\n{'=' * 64}\n  {msg}\n{'=' * 64}", flush=True)
 
 
+def _venv_python() -> Path:
+    return (ROOT / ".venv" / "Scripts" / "python.exe") if sys.platform == "win32" else (ROOT / ".venv" / "bin" / "python")
+
+
+def _try_pip_install(py_exe: str, req_file: Path, use_china_pypi=True, extra_flags=()):
+    def run_pip(index_args):
+        cmd = [py_exe, "-m", "pip", "install", *extra_flags, "-r", str(req_file), *index_args]
+        return subprocess.run(cmd, text=True, capture_output=True)
+
+    r = run_pip(["-i", "https://pypi.tuna.tsinghua.edu.cn/simple"]) if use_china_pypi else run_pip([])
+    if r.returncode == 0:
+        return True, ""
+    err = (r.stderr or "") + "\n" + (r.stdout or "")
+    if "externally-managed-environment" in err:
+        return False, "pep668"
+    if use_china_pypi:
+        print("  清华源失败，回退默认 PyPI 重试...")
+        r2 = run_pip([])
+        if r2.returncode == 0:
+            return True, ""
+        err2 = (r2.stderr or "") + "\n" + (r2.stdout or "")
+        return False, ("pep668" if "externally-managed-environment" in err2 else err2)
+    return False, err
+
+
 def install_python_deps(use_china_pypi=True):
     step("步骤 1/4：检查并安装 Python 依赖 (numpy)")
+    vpy = _venv_python()
+    if vpy.is_file() and subprocess.call([str(vpy), "-c", "import numpy"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0:
+        print(f"✓ 仓库虚拟环境 .venv 已就绪 ({vpy})")
+        return True
     try:
         import numpy  # noqa: F401
         print(f"✓ numpy 已安装 ({numpy.__version__})")
         return True
     except ImportError:
         pass
-    cmd = [sys.executable, "-m", "pip", "install", "-r", str(ROOT / "requirements.txt")]
-    if use_china_pypi:
-        cmd += ["-i", "https://pypi.tuna.tsinghua.edu.cn/simple"]
+
+    req_file = ROOT / "requirements.txt"
     print("正在安装 numpy...")
-    r = subprocess.run(cmd)
-    if r.returncode != 0 and use_china_pypi:
-        print("清华源失败，回退默认 PyPI 重试...")
-        r = subprocess.run([sys.executable, "-m", "pip", "install", "-r", str(ROOT / "requirements.txt")])
-    if r.returncode != 0:
-        print("! 自动安装 numpy 失败，请手动运行: pip install numpy")
-        return False
-    print("✓ Python 依赖安装完成。")
-    return True
+    ok, reason = _try_pip_install(sys.executable, req_file, use_china_pypi=use_china_pypi)
+    if ok:
+        print("✓ Python 依赖安装完成。")
+        return True
+
+    if reason == "pep668":
+        print("  检测到系统 Python 受 PEP 668 保护（Ubuntu/Debian/Homebrew），自动创建本地 .venv 虚拟环境...")
+        r_venv = subprocess.run([sys.executable, "-m", "venv", str(ROOT / ".venv")], text=True, capture_output=True)
+        if r_venv.returncode == 0 and vpy.is_file():
+            ok2, _ = _try_pip_install(str(vpy), req_file, use_china_pypi=use_china_pypi)
+            if ok2:
+                print(f"✓ 已在本地虚拟环境 .venv 中安装 numpy（后续 python run.py 会自动使用）。")
+                return True
+        print("  本地 venv 不可用，改用 --break-system-packages 安装...")
+        ok3, _ = _try_pip_install(sys.executable, req_file, use_china_pypi=use_china_pypi, extra_flags=("--break-system-packages",))
+        if ok3:
+            print("✓ Python 依赖安装完成（--break-system-packages）。")
+            return True
+
+    print("! 自动安装 numpy 失败，请手动运行: pip install --break-system-packages numpy  或创建 venv 后安装。")
+    return False
 
 
-def _fetch_latest_llamacpp_assets():
-    url = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
-    req = urllib.request.Request(url, headers={"User-Agent": "gpu-arch-rag-setup/1.0"})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    return data.get("tag_name", "latest"), data.get("assets", [])
+def _fetch_latest_llamacpp_tag():
+    """Find newest ggml-org/llama.cpp bXXXX prebuilt release tag without failing on unauthenticated API rate limits."""
+    headers = {"User-Agent": "gpu-arch-rag-setup/2.0"}
+    tok = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if tok:
+        headers["Authorization"] = f"Bearer {tok.strip()}"
+    try:
+        url = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5"
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            releases = json.loads(resp.read().decode("utf-8"))
+        for rel in releases:
+            tag = rel.get("tag_name", "")
+            assets = rel.get("assets") or []
+            if tag.startswith("b") and any("bin-win-cpu-x64" in a.get("name", "") for a in assets):
+                return tag, assets
+    except Exception as exc:
+        print(f"  ! GitHub API 查询受限或超时 ({exc})，自动回退使用已验证版本 {FALLBACK_LLAMA_TAG}。")
+    return FALLBACK_LLAMA_TAG, []
 
 
-def _download_and_extract_runtime(asset_url: str, target_dir: Path, label: str):
+def _extract_archive(archive_path: Path, target_dir: Path):
     target_dir.mkdir(parents=True, exist_ok=True)
-    # Try direct URL first, then domestic GitHub proxy mirror
-    urls = [asset_url, f"https://ghfast.top/{asset_url}"]
-    with tempfile.TemporaryDirectory(prefix="llama_rt_") as td:
-        zpath = Path(td) / "runtime.zip"
-        for u in urls:
-            try:
-                print(f"  正在下载 {label}: {u}")
-                req = urllib.request.Request(u, headers={"User-Agent": "gpu-arch-rag-setup/1.0"})
-                with urllib.request.urlopen(req, timeout=120) as r, zpath.open("wb") as wf:
-                    shutil.copyfileobj(r, wf)
-                break
-            except Exception as exc:
-                print(f"  ! 下载失败 ({exc})，尝试备用线路...")
-        else:
-            return False
-
-        with zipfile.ZipFile(zpath, "r") as zin:
+    name_lo = archive_path.name.lower()
+    if name_lo.endswith(".zip"):
+        with zipfile.ZipFile(archive_path, "r") as zin:
             for member in zin.infolist():
                 if member.is_dir():
                     continue
@@ -89,8 +132,49 @@ def _download_and_extract_runtime(asset_url: str, target_dir: Path, label: str):
                 out_f = target_dir / fname
                 with zin.open(member) as src_f, out_f.open("wb") as dst_f:
                     shutil.copyfileobj(src_f, dst_f)
-                if sys.platform != "win32" and ("llama-" in fname or fname.endswith(".so")):
+                if sys.platform != "win32" and ("llama-" in fname or ".so" in fname):
                     out_f.chmod(out_f.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    else:
+        with tarfile.open(archive_path, "r:*") as tin:
+            for member in tin.getmembers():
+                fname = Path(member.name).name
+                if not fname or member.isdir():
+                    continue
+                out_f = target_dir / fname
+                if member.issym():
+                    if out_f.exists() or out_f.is_symlink():
+                        out_f.unlink()
+                    os.symlink(Path(member.linkname).name, out_f)
+                elif member.isfile():
+                    src_f = tin.extractfile(member)
+                    if src_f is not None:
+                        with src_f, out_f.open("wb") as dst_f:
+                            shutil.copyfileobj(src_f, dst_f)
+                        if "llama-" in fname or ".so" in fname or ".dylib" in fname:
+                            out_f.chmod(out_f.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _download_and_extract_runtime(asset_url: str, target_dir: Path, label: str):
+    target_dir.mkdir(parents=True, exist_ok=True)
+    fname = asset_url.rsplit("/", 1)[-1]
+    urls = [asset_url, f"https://ghfast.top/{asset_url}", f"https://gh-proxy.com/{asset_url}"]
+    with tempfile.TemporaryDirectory(prefix="llama_rt_") as td:
+        apath = Path(td) / fname
+        for u in urls:
+            try:
+                print(f"  正在下载 {label}: {u}")
+                req = urllib.request.Request(u, headers={"User-Agent": "gpu-arch-rag-setup/2.0"})
+                with urllib.request.urlopen(req, timeout=180) as r, apath.open("wb") as wf:
+                    shutil.copyfileobj(r, wf)
+                if apath.stat().st_size > 1_000_000:
+                    break
+                print("  ! 下载文件异常偏小，尝试备用线路...")
+            except Exception as exc:
+                print(f"  ! 下载失败 ({exc})，尝试备用线路...")
+        else:
+            return False
+
+        _extract_archive(apath, target_dir)
     print(f"  ✓ 已解压 {label} -> {target_dir}")
     return True
 
@@ -121,38 +205,28 @@ def setup_llama_runtime(want_vulkan=False):
         print(f"✓ 推理运行时已就绪: {cpu_exe if cpu_exe.is_file() else shutil.which('llama-server')}")
         return True
 
-    try:
-        tag, assets = _fetch_latest_llamacpp_assets()
-        print(f"  已查询到 llama.cpp 最新版本: {tag}")
-    except Exception as exc:
-        print(f"! 查询 llama.cpp Releases 失败 ({exc})。请手动前往 https://github.com/ggml-org/llama.cpp/releases 下载对应平台 zip 解压到 models/runtime/。")
-        return False
+    tag, assets = _fetch_latest_llamacpp_tag()
+    print(f"  选用 llama.cpp 发布版本: {tag}")
 
-    def pick_asset(keywords):
+    def pick_url(keywords, default_filename):
         for a in assets:
             nm = a.get("name", "").lower()
-            if nm.endswith(".zip") and all(k in nm for k in keywords):
+            if (nm.endswith(".zip") or nm.endswith(".tar.gz")) and all(k in nm for k in keywords):
                 return a.get("browser_download_url", "")
-        return ""
+        return f"https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{default_filename}"
 
     ok = True
     if need_cpu:
         if sys.platform == "win32":
-            url = pick_asset(["bin-win-cpu-x64"]) or pick_asset(["win", "cpu", "x64"])
+            url = pick_url(["bin-win-cpu-x64"], f"llama-{tag}-bin-win-cpu-x64.zip")
         else:
-            url = pick_asset(["bin-ubuntu-x64"]) or pick_asset(["ubuntu", "x64"])
-        if url:
-            ok = _download_and_extract_runtime(url, MODELS_DIR / "runtime", "CPU runtime") and ok
-        else:
-            print("! 未匹配到 CPU 运行时资源包，请从 llama.cpp Releases 手动下载至 models/runtime/。")
-            ok = False
+            url = pick_url(["bin-ubuntu-x64"], f"llama-{tag}-bin-ubuntu-x64.tar.gz")
+        ok = _download_and_extract_runtime(url, MODELS_DIR / "runtime", "CPU runtime") and ok
 
     if need_vk:
-        url_vk = pick_asset(["bin-win-vulkan-x64"]) or pick_asset(["win", "vulkan", "x64"])
-        if url_vk:
-            ok = _download_and_extract_runtime(url_vk, MODELS_DIR / "runtime-vulkan", "Windows Vulkan GPU runtime") and ok
-        else:
-            print("! 未匹配到 Vulkan 运行时资源包（不影响 CPU 模式正常使用）。")
+        url_vk = pick_url(["bin-win-vulkan-x64"], f"llama-{tag}-bin-win-vulkan-x64.zip")
+        if not _download_and_extract_runtime(url_vk, MODELS_DIR / "runtime-vulkan", "Windows Vulkan GPU runtime"):
+            print("! Vulkan 运行时下载失败（不影响 CPU 模式正常使用）。")
     return ok
 
 

@@ -15,4 +15,6 @@ for arg in "$@"; do
     *) ARGS+=("$arg") ;;
   esac
 done
-exec python3 "$ROOT/src/rag_server.py" "${ARGS[@]}"
+PY="python3"
+[ -x "$ROOT/.venv/bin/python" ] && PY="$ROOT/.venv/bin/python"
+exec "$PY" "$ROOT/src/rag_server.py" "${ARGS[@]}"

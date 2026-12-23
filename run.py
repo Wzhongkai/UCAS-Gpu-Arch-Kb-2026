@@ -19,6 +19,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 
+def _python_exe() -> str:
+    """Prefer repo-local .venv Python when present (handles Linux/macOS PEP 668 cleanly)."""
+    cand = (ROOT / ".venv" / "Scripts" / "python.exe") if sys.platform == "win32" else (ROOT / ".venv" / "bin" / "python")
+    return str(cand) if cand.is_file() else sys.executable
+
+
 def _has_runtime() -> bool:
     exe = "llama-server.exe" if sys.platform == "win32" else "llama-server"
     return (
@@ -31,11 +37,14 @@ def _has_runtime() -> bool:
 
 
 def _has_numpy() -> bool:
-    try:
-        import numpy  # noqa: F401
-        return True
-    except ImportError:
-        return False
+    py = _python_exe()
+    if py == sys.executable:
+        try:
+            import numpy  # noqa: F401
+            return True
+        except ImportError:
+            return False
+    return subprocess.call([py, "-c", "import numpy"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
 
 
 def main():
@@ -51,13 +60,13 @@ def main():
         raise SystemExit(subprocess.call([sys.executable, str(ROOT / "scripts" / "setup_env.py"), *rest]))
 
     if cmd in ("ai", "config"):
-        raise SystemExit(subprocess.call([sys.executable, str(ROOT / "src" / "setup_ai.py"), *rest]))
+        raise SystemExit(subprocess.call([_python_exe(), str(ROOT / "src" / "setup_ai.py"), *rest]))
 
     if cmd in ("download", "models"):
-        raise SystemExit(subprocess.call([sys.executable, str(ROOT / "src" / "download_models.py"), *rest]))
+        raise SystemExit(subprocess.call([_python_exe(), str(ROOT / "src" / "download_models.py"), *rest]))
 
     if cmd in ("rebuild", "index"):
-        raise SystemExit(subprocess.call([sys.executable, str(ROOT / "src" / "build_rag.py"), *rest]))
+        raise SystemExit(subprocess.call([_python_exe(), str(ROOT / "src" / "build_rag.py"), *rest]))
 
     # Default: start (auto-run setup once if numpy or llama-server is missing)
     if not _has_numpy() or not _has_runtime():
@@ -83,7 +92,7 @@ def main():
         else:
             pass_args.append(a)
 
-    raise SystemExit(subprocess.call([sys.executable, str(ROOT / "src" / "rag_server.py"), *pass_args], env=env))
+    raise SystemExit(subprocess.call([_python_exe(), str(ROOT / "src" / "rag_server.py"), *pass_args], env=env))
 
 
 if __name__ == "__main__":

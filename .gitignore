@@ -38,6 +38,8 @@ dist/
 配置/ai*.txt
 .env
 .env.*
+.venv/
+venv/
 __pycache__/
 *.py[cod]
 *.log
