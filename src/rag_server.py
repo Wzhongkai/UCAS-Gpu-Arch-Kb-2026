@@ -341,6 +341,8 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                 )
             elif spec:
                 main_prompt += " 须先逐步核对题意状态演变、边界条件与每个选项，再在末行写出“最终答案 字母”。"
+            elif re.search(r"编程题|补全|代码|Ascend\s*C|核函数|片段", q, re.I):
+                main_prompt += " 请按小问顺序紧凑作答，直接给出关键推导、数值结论、完整可运行代码与 Host 调用，不要写重复小结或多余装饰标题，确保全部小问完整输出。"
             prompt = main_prompt + gemm_tool.message(tool) + (calc_tool.message(calc_on, q) if calc_on else "")
 
             def build_txt(mat, cur_prompt):
@@ -361,7 +363,7 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                     or re.search(r"编程题|补全|代码|Ascend\s*C|核函数|片段", q, re.I)
                 )
             )
-            limit = 1024 if coding else (900 if (spec and spec.multi) else 640)
+            limit = 2400 if coding else (900 if (spec and spec.multi) else 800)
             cur_ctx = context
 
             def run_once(cur_prompt, allow_tool_hide):

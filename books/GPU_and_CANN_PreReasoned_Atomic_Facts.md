@@ -154,6 +154,9 @@
    - `thrust::transform_reduce(first, last, unary_op, init, binary_op)` 在单次遍历中融合变换与归约（如计算平方和 `thrust::square<double>()` + `thrust::plus<double>()`），避免分配中间数组。
 5. **带宽耗时单位速算**：
    - `1 GB/s = 1000 MB/s = 1 MB/ms`；故连续读取 `X MB` 数据在 `X GB/s` 带宽下的理论最短时间为 `X / X = 1 ms`（如 `672 MB / 672 GB/s = 1 ms`）。
+6. **FMA（融合乘加）与控制流图直接后支配节点（Immediate Post-Dominator）**：
+   - **`fma(a, b, c)`** 在计算 `a*b + c` 时中间乘积保持无限/高精度，**只在最终加法后执行一次舍入**，与“先将 `a*b` 舍入再与 `c` 相加”相比，在相近异号数相消（catastrophic cancellation）等情形下误差更小且结果可能不同；但在部分特殊输入（如精确可表示的乘积）下结果可能相同。
+   - **控制流图（CFG）直接后支配节点**：若从节点 `X` 到出口 `Exit` 的**所有路径**都必经节点 `Y`，则 `Y` 后支配 `X`；离 `X` 最近的严格后支配节点称为 `X` 的**直接后支配节点（Immediate Post-Dominator）**（也是 SIMT 分支重汇聚点！例如菱形 `S→A, S→B, A→C, B→C, C→D` 中，`S` 的直接后支配节点是 `C`，不是 `D`！）。
 
 ---
 
@@ -198,8 +201,14 @@
 2. **Ascend C 核函数与关键 API 易错核对（CANN 手册 §1.1–§2.3）**：
    - 头文件为 `#include "kernel_operator.h"`，核心命名空间为 `using namespace AscendC;`；核函数入口常写为 `extern "C" __global__ __aicore__ void add_custom(GM_ADDR x, GM_ADDR y, GM_ADDR z, ...)`。
    - **双缓冲切分长度**：在开启 `BUFFER_NUM = 2` 时，单次搬运片长 **`tileLength = blockLength / tileNum / BUFFER_NUM`**（注意要除以 `BUFFER_NUM`！）。
-   - **`DataCopy(dst, src, count)` 的 `count` 参数单位**：在 Ascend C 中 **`DataCopy` 的 `count` 是元素个数**（而非字节数！），但搬运总字节数 `count × sizeof(T)` 需满足 **32 字节对齐**（如 `half` 为 16 个元素的倍数，`float` 为 8 个元素的倍数）。
-   - 常用矢量归约 API：如 `ReduceMax(dst, src, workLocal, count)`、`ReduceSum` 等，需要传入临时工作缓冲 `workLocal`。
+   - **`DataCopy(dst, src, count)` 的参数顺序与单位**：第 1 参数是**目的张量 `dst`**，第 2 参数是**源张量 `src`**，第 3 参数 **`count` 是元素个数**（而非字节数！），但搬运总字节数 `count × sizeof(T)` 需满足 **32 字节对齐**（如 `half` 为 16 个元素的倍数，`float` 为 8 个元素的倍数）。例如把局部张量 `loc` 的 64 个 `float` 写回全局张量 `g[128]` 必须写 `DataCopy(g[128], loc, 64)`（写反成 `DataCopy(loc, g[128], 64)` 或把 count 写成 256 字节均错误！）。
+   - **矢量逐元素运算 vs 标量广播运算 API 区分**：
+     - **`Mul(dst, src0, src1, count)`**：两个同长向量逐元素相乘（向量 × 向量 → 向量）；
+     - **`Muls(dst, src, scalar, count)`**：向量与单个标量相乘（带 `s` 后缀表示 scalar）；
+     - **`Add` / `Adds`**：同理，`Add` 为向量 + 向量，`Adds` 为向量 + 标量；
+     - **`ReduceMax(dst, src, workLocal, count)`** / `ReduceSum` 等归约 API 需传入临时工作缓冲 `workLocal`。
+   - **AI Core Cube 片上存储层级分工**：矩阵乘输入左矩阵 tile 存 **`L0A`**、右矩阵 tile 存 **`L0B`**，**Cube 矩阵乘累加的片上输出结果主要保存在 `L0C`（Cube 输出累加缓冲）中**！
+   - **`GlobalTensor::SetGlobalBuffer(ptr + base, len)` 偏移换算**：对于类型化指针（如 `float* ptr`，每元素 4 B），`gx.SetGlobalBuffer(ptr + base, len)` 后，`gx[k]` 对应相对 `ptr` 的元素偏移 `base + k`，字节偏移 `(base + k) × sizeof(T)`。
 3. **TVM 与昇腾性能调优建议（P254, P355–P374）**：
    - **TVM 代码生成**：TVM 基于计算定义与机器学习调度优化，最终可将低层次中间表示转换成对应硬件平台的 **LLVM、CUDA、Metal、OpenCL** 等代码。
    - **分块矩阵乘循环顺序与通道对齐建议**：

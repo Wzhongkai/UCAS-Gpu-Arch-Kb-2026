@@ -909,22 +909,24 @@ def _audit_and_execute(card: ProcedureCard, stem: str, fs: List[Fact], form: dic
 # ---------------------------------------------------------------------------
 
 def build_multichoice_evidence(q: str) -> str:
-    """Compute verified baseline & delta numbers for quantitative multi-choice questions.
+    """Compute verified exact arithmetic & boundary facts for quantitative Single & Multi choice questions.
 
-    Never overrides letters blindly; injects exact verified facts into context so 4B
-    retains full cross-option contrast without arithmetic mistakes (e.g. Q65, Q70, Q72).
+    Non-destructive: never overrides letters blindly; injects verified textbook calculations
+    into context so 4B retains full semantic & cross-option judgment without arithmetic errors.
     """
+    import math
     import search
 
     ch = search.parse(q)
-    if not ch or not ch["multiple"]:
+    if not ch:
         return ""
     stem = protect_math_text(ch["stem"])
     full = protect_math_text(q)
     lo = full.lower()
+    stem_lo = stem.lower()
     notes = []
 
-    # Pattern 1: Tiled GEMM multi-choice (TM, TN, TK or square TILE×TILE / TILE_WIDTH=T with float/half)
+    # Pattern 1: Tiled GEMM (TM, TN, TK or square TILE×TILE / TILE_WIDTH=T with float/half)
     m_out = re.search(r"(\d+)\s*[×x*]\s*(\d+)\s*(?:个)?输出", stem)
     m_k = re.search(r"k\s*(?:方向|维|步|推进|步长|分块)?\s*(?:推进|为|=|是)?\s*(\d+)", lo)
     m_sq = re.search(r"(?:tile_?width|分块|tile)[^0-9]{0,10}(\d+)\s*[×x*]\s*(\d+)", lo)
@@ -960,7 +962,21 @@ def build_multichoice_evidence(q: str) -> str:
                 f"总乘加浮点运算 = {tpb}×(2×{t}) = 2×{t}³ = {flops} FLOP（平均每次标量加载对应 {t} 次乘加/FLOP）。"
             )
 
-    # Pattern 1b: 2D Grid/Block launch over W×H image/matrix (e.g. 16×16 block covering 100×50 image)
+    # Pattern 1a: K-loop tiling rounds & zero-padding (e.g. K=35, block width 16)
+    m_kpad = re.search(r"k\s*=\s*(\d+)[^0-9]{0,12}(?:块宽|分块|tile_?width|步长)\s*(?:为|=)?\s*(\d+)", stem_lo)
+    if m_kpad and re.search(r"矩阵|分块|乘加|超界|零替代|补零", stem):
+        k_tot, tk = int(m_kpad.group(1)), int(m_kpad.group(2))
+        if tk > 0 and k_tot > 0:
+            rounds = (k_tot + tk - 1) // tk
+            last_valid = k_tot - (rounds - 1) * tk
+            last_pad = tk - last_valid
+            notes.append(
+                f"K 维分块推进核算（K={k_tot}, 块宽={tk}）：总推进轮数 = ceil({k_tot}/{tk}) = {rounds} 轮；"
+                f"前 {rounds-1} 轮各含 {tk} 项有效输入，最后一轮有效项 = {last_valid}、超界补零项 = {last_pad}；"
+                f"每轮均执行 {tk} 项乘加时，每输出元素共执行 {rounds}×{tk} = {rounds*tk} 次乘加（其中有效 {k_tot} 次，补零无效 {last_pad} 次）。"
+            )
+
+    # Pattern 1b: 2D Grid/Block launch over W×H image/matrix
     m_blk2d = re.search(r"(\d+)\s*[×x*]\s*(\d+)\s*线程块|dimblock\s*\(\s*(\d+)\s*,\s*(\d+)", lo)
     m_img = re.search(r"宽\s*(\d+)\s*[、,，与和]\s*高\s*(\d+)|(\d+)\s*[×x*]\s*(\d+)\s*(?:的)?(?:灰度图|图像|像素)", stem)
     if m_blk2d and m_img:
@@ -978,7 +994,7 @@ def build_multichoice_evidence(q: str) -> str:
                 f"DimGrid = (ceil({w}/{bx}), ceil({h}/{by}), 1) = ({gx}, {gy}, 1)，共 {gx*gy} 块、总线程数 = {gx}×{gy}×{tpb} = {tot}（图像像素 {w*h}，超出 {tot - w*h} 个越界线程需边界判断）。"
             )
 
-    # Pattern 1c: 2D/3D Block thread linearization & warp partitioning (x fastest: tid = tz*bx*by + ty*bx + tx)
+    # Pattern 1c: 2D/3D Block thread linearization & warp partitioning
     m_bdim = re.search(r"blockdim\s*=\s*\(\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*(\d+))?\s*\)", lo)
     if m_bdim and re.search(r"线性|行主序|warp|编号|threadidx", lo):
         bx, by, bz = int(m_bdim.group(1)), int(m_bdim.group(2)), int(m_bdim.group(3) or 1)
@@ -995,12 +1011,292 @@ def build_multichoice_evidence(q: str) -> str:
             f"warp 大小 32，共划分为 ceil({tot}/32) = {nwarps} 个 warp，warp 内线程编号从 0 连续递增{pt_txt}。"
         )
 
-    # Pattern 2: 2D Convolution tile design multi-choice (interior + corner/boundary zero-padding halo)
-    if re.search(r"卷积|掩码|convolution", lo):
+    # Pattern 1d: Pitched 2D row-major offset (pitch=P, block=(bx,by), blockIdx=(gx,gy), threadIdx=(tx,ty))
+    m_pitch = re.search(r"(?:实际按|跨度为|pitch\s*=)\s*(\d+)\s*个?元素", stem_lo)
+    m_b2 = re.search(r"块为\s*(\d+)\s*[×x*]\s*(\d+)", stem)
+    m_g2 = re.search(r"块号\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)", stem)
+    m_t2 = re.search(r"线程号\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)", stem)
+    if m_pitch and m_b2 and m_g2 and m_t2:
+        pitch = int(m_pitch.group(1))
+        bx, by = int(m_b2.group(1)), int(m_b2.group(2))
+        gx, gy = int(m_g2.group(1)), int(m_g2.group(2))
+        tx, ty = int(m_t2.group(1)), int(m_t2.group(2))
+        col = gx * bx + tx
+        row = gy * by + ty
+        off = row * pitch + col
+        notes.append(
+            f"二维带行填充偏移精确核算（块尺寸 bx={bx}, by={by}，块号 (gx={gx}, gy={gy})，线程号 (tx={tx}, ty={ty})，行步长 pitch={pitch}）："
+            f"全局列 col = gx×bx + tx = {gx}×{bx}+{tx} = {col}，全局行 row = gy×by + ty = {gy}×{by}+{ty} = {row}；"
+            f"行主序元素偏移 = row×pitch + col = {row}×{pitch} + {col} = {off}。"
+        )
+
+    # Pattern 1e: Row-major R×C matrix transpose 1D index
+    m_tr = re.search(r"(\d+)\s*[×x*]\s*(\d+)\s*(?:的)?行主序[^0-9]{0,20}转置[^0-9]{0,25}下标\s*(\d+)", stem)
+    if m_tr:
+        R, C, idx = int(m_tr.group(1)), int(m_tr.group(2)), int(m_tr.group(3))
+        if R > 0 and C > 0 and 0 <= idx < R * C:
+            r, c = divmod(idx, C)
+            b_idx = c * R + r
+            notes.append(
+                f"矩阵转置一维下标精确核算（A 为 {R}×{C} 行主序，B=Aᵀ 为 {C}×{R} 行主序）："
+                f"A 中一维下标 {idx} 对应行列 (r, c) = divmod({idx}, {C}) = ({r}, {c})；"
+                f"转置到 B 中位于 ({c}, {r})，一维下标 = c×{R} + r = {c}×{R} + {r} = {b_idx}。"
+            )
+
+    # Pattern 1f: 1D/2D Warp divergence & boundary active-lane enumeration
+    m_wdiv2d = re.search(r"(\d+)\s*[×x*]\s*(\d+)\s*线程块[^0-9]{0,30}x\s*(?:小于|<)\s*(\d+)\s*(?:且|和|&&)\s*y\s*(?:小于|<)\s*(\d+)", stem_lo)
+    if m_wdiv2d:
+        bx, by, xlim, ylim = int(m_wdiv2d.group(1)), int(m_wdiv2d.group(2)), int(m_wdiv2d.group(3)), int(m_wdiv2d.group(4))
+        tot = bx * by
+        if 1 <= tot <= 1024:
+            nwarps = (tot + 31) // 32
+            div_w, full_t, full_f = [], [], []
+            for w in range(nwarps):
+                vals = []
+                for lane in range(32):
+                    tid = w * 32 + lane
+                    if tid >= tot:
+                        break
+                    y, x = divmod(tid, bx)
+                    vals.append(x < xlim and y < ylim)
+                if all(vals): full_t.append(w)
+                elif not any(vals): full_f.append(w)
+                else: div_w.append(w)
+            notes.append(
+                f"二维块 Warp 分歧精确枚举（块 {bx}×{by}={tot} 线程，x 最快线性化，共 {nwarps} 个 warp，条件 x<{xlim} 且 y<{ylim}）："
+                f"全真 warp={full_t}（{len(full_t)}个）、全假 warp={full_f}（{len(full_f)}个）、同时含真和假的分歧 warp={div_w}（共 {len(div_w)} 个）。"
+            )
+    m_wdiv1d = re.search(r"块内有\s*(\d+)\s*个?线程[^0-9]{0,20}if\s*\(\s*tid\s*<\s*(\d+)\s*\)", stem_lo)
+    if m_wdiv1d:
+        tot, klim = int(m_wdiv1d.group(1)), int(m_wdiv1d.group(2))
+        if 1 <= tot <= 1024:
+            nwarps = (tot + 31) // 32
+            desc = []
+            div_cnt = 0
+            for w in range(nwarps):
+                tids = [t for t in range(w * 32, min(tot, (w + 1) * 32))]
+                trues = sum(1 for t in tids if t < klim)
+                falses = len(tids) - trues
+                if trues > 0 and falses > 0:
+                    div_cnt += 1
+                desc.append(f"warp{w}(tid {tids[0]}..{tids[-1]}，共{len(tids)}线程:{trues}真/{falses}假)")
+            notes.append(
+                f"一维块 Warp 条件精确枚举（总 {tot} 线程，条件 tid<{klim}，共 {nwarps} 个 warp）："
+                + "；".join(desc) + f"。按实际存在线程统计，同时含真和假的分歧 warp 数为 {div_cnt} 个。"
+            )
+
+    # Pattern 1g: Warp partial-lane or offset-stride 32B sector / 128B cache-line enumerator
+    m_lane_rng = re.search(r"lane\s*(\d+)\s*(?:至|到|-|–|~)\s*(\d+)|线程\s*t\s*取\s*(\d+)\s*(?:至|到|-|–|~)\s*(\d+)", stem_lo)
+    m_arr_idx = re.search(r"\b[a-z]\s*\[\s*(?:(\d+)\s*\*\s*t|t\s*\+\s*(\d+)|(\d+)\s*\*\s*t\s*\+\s*(\d+))\s*\]", stem_lo)
+    if m_arr_idx and re.search(r"warp|扇区|段|缓存行|对齐", stem_lo):
+        l0 = int(m_lane_rng.group(1) or m_lane_rng.group(3)) if m_lane_rng else 0
+        l1 = int(m_lane_rng.group(2) or m_lane_rng.group(4)) if m_lane_rng else 31
+        step = int(m_arr_idx.group(1) or m_arr_idx.group(3) or 1)
+        off_elem = int(m_arr_idx.group(2) or m_arr_idx.group(4) or 0)
+        eb = 8 if "double" in stem_lo else (2 if re.search(r"\bhalf\b|fp16", stem_lo) else 4)
+        if 0 <= l0 <= l1 <= 31 and step > 0:
+            addrs = [((step * t + off_elem) * eb) for t in range(l0, l1 + 1)]
+            sec32 = sorted({(a + j) // 32 for a in addrs for j in range(eb)})
+            cl128 = sorted({(a + j) // 128 for a in addrs for j in range(eb)})
+            notes.append(
+                f"Warp 访存扇区/缓存行精确枚举（活跃 lane {l0}..{l1} 共 {l1-l0+1} 线程，下标 {step}*t+{off_elem}，元素 {eb} B，首址对齐）："
+                f"字节范围 [{min(addrs)}, {max(addrs)+eb})；"
+                f"涉及 32 B 扇区 = {sec32}（共 {len(sec32)} 个，总传输 {len(sec32)*32} B，有效 {len(addrs)*eb} B）；"
+                f"涉及 128 B 缓存行 = {cl128}（共 {len(cl128)} 行）。"
+            )
+
+    # Pattern 1h: 32-Bank Shared Memory column stride conflict (gcd rule)
+    if re.search(r"32\s*个?\s*bank", stem_lo) and re.search(r"每行.*(?:元素|步长|跨度)|第\s*t\s*行", stem_lo):
+        cand_nums = sorted({int(x) for x in re.findall(r"\b(\d{1,4})\b", full) if 2 <= int(x) <= 2048})
+        stride_notes = [f"步长={s}: gcd({s},32)={math.gcd(s,32)}({'无冲突/落32个不同bank' if math.gcd(s,32)==1 else f'{math.gcd(s,32)}路冲突'})" for s in cand_nums if s not in (32, 2)]
+        notes.append(
+            "32-Bank 共享内存列访问精确规则：线程 t 访问第 t 行同一列时，bank 号 = (t×stride + col) mod 32。"
+            "32 个线程恰好落在 32 个不同 bank（完全无冲突）当且仅当 gcd(stride, 32) = 1（即每行物理元素数 stride 为奇数）！"
+            + (" 候选步长核对：" + "；".join(stride_notes[:8]) if stride_notes else "")
+        )
+
+    # Pattern 1i: Grid-stride / Persistent kernel / Cyclic block-tile assignment enumerator
+    m_for = re.search(r"for\s*\(\s*i\s*=\s*(\d+)\s*;\s*i\s*<\s*(\d+)\s*;\s*i\s*\+=\s*(\d+)\s*\)", stem_lo)
+    if m_for:
+        st_i, lim_i, step_i = int(m_for.group(1)), int(m_for.group(2)), int(m_for.group(3))
+        if step_i > 0 and lim_i > st_i and (lim_i - st_i) // step_i <= 1000:
+            seq = list(range(st_i, lim_i, step_i))
+            notes.append(f"Grid-stride 循环精确枚举（初值 {st_i}, 上界 <{lim_i}, 步长 {step_i}）：共 {len(seq)} 次，序列 = {seq[:10]}{'...' if len(seq)>10 else ''}，最后一次下标 = {seq[-1]}（下一项 {seq[-1]+step_i} >= {lim_i} 退出）。")
+    m_pers = re.search(r"(\d+)\s*个?(?:输出)?\s*(?:tile|片数据)[^0-9]{0,20}(\d+)\s*个?(?:常驻)?\s*(?:program|块)", stem_lo)
+    if not m_pers:
+        m_pers2 = re.search(r"(\d+)\s*个?(?:常驻)?\s*(?:program|块)[^0-9]{0,15}(\d+)\s*个?(?:输出)?\s*(?:tile|片)", stem_lo)
+        if m_pers2:
+            n_tiles, n_prog = int(m_pers2.group(2)), int(m_pers2.group(1))
+        else:
+            n_tiles, n_prog = 0, 0
+    else:
+        n_tiles, n_prog = int(m_pers.group(1)), int(m_pers.group(2))
+    if n_tiles > 0 and n_prog > 0 and n_tiles <= 500 and re.search(r"pid|k\s*\+=|b\s*[+＋]\s*\d|领取|循环|依次", stem_lo):
+        parts = []
+        for p in range(min(n_prog, 16)):
+            seq = list(range(p, n_tiles, n_prog))
+            parts.append(f"pid/块{p}: {len(seq)}个 {seq}")
+        notes.append(f"循环领取/分配精确枚举（共 {n_tiles} 个任务，{n_prog} 个执行体，步长 {n_prog}）：" + "；".join(parts) + "。")
+    m_gs = re.search(r"启动\s*(\d+)\s*个?线程.*小于\s*(\d+)", stem)
+    if m_gs and re.search(r"t\+\d+", stem_lo):
+        nth, nlim = int(m_gs.group(1)), int(m_gs.group(2))
+        if nth > 0 and nlim > 0:
+            q_cnt, r_cnt = divmod(nlim, nth)
+            notes.append(
+                f"Grid-stride 线程负载精确核算（共 {nth} 线程处理 {nlim} 个元素 [0,{nlim})）："
+                f"divmod({nlim}, {nth}) = ({q_cnt}, {r_cnt}) → 线程 0..{r_cnt-1}（共 {r_cnt} 个）各处理 {q_cnt+1} 个元素，"
+                f"线程 {r_cnt}..{nth-1}（共 {nth-r_cnt} 个）各处理 {q_cnt} 个元素。"
+            )
+
+    # Pattern 1j: Multi-round per-block contiguous chunk indexing (e.g. block 2, thread 9, round 3 of 64 threads handling 192 elems)
+    m_br = re.search(r"每块含?\s*(\d+)\s*个?线程[^0-9]{0,15}连续处理\s*(\d+)\s*个?元素[^0-9]{0,25}块\s*(\d+)\s*中?线程\s*(\d+)\s*在?第\s*([1-9一二三四五])\s*轮", stem)
+    if m_br:
+        tpb, per_blk, bid, tid, r_raw = int(m_br.group(1)), int(m_br.group(2)), int(m_br.group(3)), int(m_br.group(4)), m_br.group(5)
+        rmap = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5}
+        rnd = rmap.get(r_raw, int(r_raw) if r_raw.isdigit() else 1)
+        ans = bid * per_blk + (rnd - 1) * tpb + tid
+        notes.append(
+            f"分块多轮连续访存精确核算（每块 {tpb} 线程、共处理 {per_blk} 元素，块 {bid} 起点 = {bid}×{per_blk} = {bid*per_blk}）："
+            f"第 {rnd} 轮偏移 = ({rnd}-1)×{tpb} = {(rnd-1)*tpb}，加线程号 {tid} → 下标 = {bid*per_blk} + {(rnd-1)*tpb} + {tid} = {ans}。"
+        )
+
+    # Pattern 1k: Halving reduction first partial-warp round
+    m_red = re.search(r"(\d+)\s*个?线程[^0-9]{0,12}折半归约", stem)
+    if m_red and re.search(r"warp|部分线程", stem_lo):
+        nt = int(m_red.group(1))
+        if nt >= 64 and (nt & (nt - 1)) == 0:
+            r = 1
+            lim = nt // 2
+            steps = []
+            first_part = None
+            while lim >= 1:
+                steps.append(f"第{r}轮:tid<{lim}")
+                if lim < 32 and first_part is None:
+                    first_part = r
+                lim //= 2
+                r += 1
+            notes.append(f"折半归约轮次精确枚举（{nt} 线程，warp=32）：" + "，".join(steps[:7]) + f" → 首次出现单个 warp 内仅部分线程活跃（tid<16）是在第 {first_part} 轮。")
+
+    # Pattern 1l: 2-stage pipeline overlap + Roofline before/after ratio + Traffic reduction AI ratio
+    m_p2 = re.search(r"两(?:个)?独立阶段[^0-9]{0,30}(\d+(?:\.\d+)?)\s*ms[、,，与和]\s*(\d+(?:\.\d+)?)\s*ms[^0-9]{0,35}(\d+)\s*批", stem_lo)
+    if m_p2:
+        s1, s2, nb = float(m_p2.group(1)), float(m_p2.group(2)), int(m_p2.group(3))
+        tot_t = (s1 + s2) + (nb - 1) * max(s1, s2)
+        notes.append(f"两阶段双缓冲流水重叠精确核算（每批 {s1:g} ms + {s2:g} ms，共 {nb} 批）：最短总耗时 = ({s1:g}+{s2:g}) + ({nb}-1)×max({s1:g},{s2:g}) = {tot_t:g} ms。")
+    m_rf2 = re.search(r"峰值(?:为)?\s*(\d+(?:\.\d+)?)\s*tflop/s[^0-9]{0,15}带宽\s*(\d+(?:\.\d+)?)\s*gb/s[^0-9]{0,20}优化前[^0-9]{0,10}(\d+(?:\.\d+)?)\s*flop/b[^0-9]{0,15}优化后\s*(\d+(?:\.\d+)?)\s*flop/b", stem_lo)
+    if m_rf2:
+        pk, bw, ai1, ai2 = float(m_rf2.group(1)), float(m_rf2.group(2)), float(m_rf2.group(3)), float(m_rf2.group(4))
+        ridge = (pk * 1000.0) / bw
+        p1 = min(pk, ai1 * bw / 1000.0)
+        p2 = min(pk, ai2 * bw / 1000.0)
+        notes.append(
+            f"Roofline 双点对比精确核算（峰值 {pk:g} TFLOP/s，带宽 {bw:g} GB/s，拐点 = {ridge:g} FLOP/B）："
+            f"优化前 AI={ai1:g} → min({ai1*bw/1000:g}, {pk:g}) = {p1:g} TFLOP/s；"
+            f"优化后 AI={ai2:g} → min({ai2*bw/1000:g}, {pk:g}) = {p2:g} TFLOP/s；性能上界变为原来的 {p2/p1:g} 倍。"
+        )
+    m_trf = re.search(r"读\s*(\d+(?:\.\d+)?)\s*mb[、,，与和]\s*写\s*(\d+(?:\.\d+)?)\s*mb.{0,25}读流量减半", stem_lo)
+    if m_trf:
+        r0, w0 = float(m_trf.group(1)), float(m_trf.group(2))
+        t0_mb, t1_mb = r0 + w0, r0 / 2.0 + w0
+        notes.append(
+            f"访存流量优化精确核算：原总流量 = {r0:g}+{w0:g} = {t0_mb:g} MB；读减半后 = {r0/2:g}+{w0:g} = {t1_mb:g} MB（减少 {t0_mb-t1_mb:g} MB，降幅 {(t0_mb-t1_mb)/t0_mb*100:.2f}%）；"
+            f"总运算量不变时，算术强度变为原来的 {t0_mb:g}/{t1_mb:g} = {t0_mb/t1_mb:g} 倍（注意不是 2 倍，因为写流量未减半）。"
+        )
+
+    # Pattern 1m: Virtual memory page number & offset (e.g. 4 KiB = 4096 B)
+    m_pg = re.search(r"(\d+)\s*kib\s*页", stem_lo)
+    if m_pg and re.search(r"虚拟地址|页号|页内偏移", full):
+        pg_b = int(m_pg.group(1)) * 1024
+        addrs = sorted({int(x) for x in re.findall(r"\b(\d{3,8})\b", stem)})
+        if addrs:
+            pg_desc = [f"地址 {a}: divmod({a},{pg_b}) → 页号={a//pg_b}, 页内偏移={a%pg_b}" for a in addrs[:6]]
+            notes.append(f"虚拟页表精确核算（页大小 {m_pg.group(1)} KiB = {pg_b} B）：" + "；".join(pg_desc) + "。")
+
+    # Pattern 1n: Binary floating-point p-bit significand precision (ULP & exact representability)
+    m_fpb = re.search(r"有效精度[^0-9]{0,12}(\d+)\s*位", stem)
+    if m_fpb and re.search(r"二进制|浮点|区间|间距|精确表示", stem):
+        p_bits = int(m_fpb.group(1))
+        if 2 <= p_bits <= 24:
+            m_iv = re.search(r"\[\s*(\d+)\s*,\s*(\d+)\s*\)", stem)
+            if m_iv:
+                lo_v = int(m_iv.group(1))
+                if lo_v > 0 and (lo_v & (lo_v - 1)) == 0:
+                    exp_v = lo_v.bit_length() - 1
+                    ulp = F(1, 1) * (F(2) ** (exp_v - (p_bits - 1)))
+                    notes.append(f"二进制浮点间距（ULP）精确核算（含隐含首位共 {p_bits} 位有效精度，小数位 {p_bits-1} 位，区间 [{lo_v}, {2*lo_v}) 指数 e={exp_v}）：ULP = 2^({exp_v}-{p_bits-1}) = {ulp}（={float(ulp):g}）。")
+            # Check exact representability of candidate numbers in options
+            cands = []
+            for o in ch["options"]:
+                ot = o["text"]
+                m_num = re.search(r"(?<![A-Za-z0-9.])(-?\d+(?:\.\d+)?(?:/\d+)?)(?![A-Za-z0-9.])", ot)
+                if m_num:
+                    try:
+                        val = F(m_num.group(1))
+                        if val == 0:
+                            exact = True
+                        else:
+                            av = abs(val)
+                            # Check denominator is power of 2 and odd part of numerator fits in p_bits
+                            den = av.denominator
+                            num = av.numerator
+                            if (den & (den - 1)) != 0:
+                                exact = False
+                            else:
+                                while num % 2 == 0:
+                                    num //= 2
+                                exact = num.bit_length() <= p_bits
+                        cands.append(f"选项{o['letter']}({m_num.group(1)}):{'可精确表示' if exact else '不可精确表示'}")
+                    except Exception:
+                        pass
+            if cands and "精确表示" in stem:
+                notes.append(f"{p_bits} 位有效精度二进制浮点精确表示判定（须为 m×2^k 且奇数尾数 m < 2^{p_bits}={1<<p_bits}）：" + "；".join(cands) + "。")
+
+    # Pattern 1o: DRAM Open-Row hit rate & Stream event finish time & Ascend C GlobalTensor byte offset
+    m_dram = re.search(r"按序访问行号\s*([\d、,，\s]+)", stem)
+    if m_dram and "命中率" in stem:
+        seq = [int(x) for x in re.findall(r"\d+", m_dram.group(1))]
+        if len(seq) >= 2:
+            cur = None
+            hits = 0
+            trace = []
+            for r in seq:
+                if cur == r:
+                    hits += 1
+                    trace.append(f"{r}(命中)")
+                else:
+                    trace.append(f"{r}(未命中)")
+                    cur = r
+            notes.append(f"DRAM 行缓冲命中率精确核算（初始无打开行，序列 {seq}）：{'→'.join(trace)} → 命中 {hits}/{len(seq)} = {F(hits, len(seq))}（={hits/len(seq)*100:.2f}%）。")
+    m_gt = re.search(r"setglobalbuffer\s*\(\s*ptr\s*\+\s*(\d+)\s*,\s*(\d+)\s*\)[^0-9]{0,30}\[\s*(\d+)\s*\]", stem_lo)
+    if m_gt and "字节偏移" in stem:
+        base_el, idx_el = int(m_gt.group(1)), int(m_gt.group(3))
+        eb = 2 if re.search(r"\bhalf\b|fp16", stem_lo) else (8 if "double" in stem_lo else 4)
+        notes.append(f"Ascend C GlobalTensor 偏移精确核算（首址 ptr+{base_el}，单元素 {eb} B）：gx[{idx_el}] 相对 ptr 为 {base_el}+{idx_el}={base_el+idx_el} 个元素，字节偏移 = ({base_el}+{idx_el})×{eb} = {(base_el+idx_el)*eb} B。")
+    m_sax = re.search(r"y\[i\]\s*=\s*a\s*\*\s*x\[i\]\s*\+\s*y\[i\]", stem_lo)
+    if m_sax and "算术强度" in stem and re.search(r"两次.*读.*一次.*写|2\s*flop", stem_lo):
+        eb = 2 if re.search(r"fp16|half", stem_lo) else (8 if "fp64|double" in stem_lo else 4)
+        notes.append(f"SAXPY 算术强度精确核算（元素 {eb} B，2 次读取 + 1 次写回 = 3×{eb} = {3*eb} B，每元素 2 FLOP）：AI = 2 / {3*eb} = {F(2, 3*eb)} FLOP/B。")
+
+    # Pattern 2: 1D/2D Convolution tile design (interior + edge/corner zero-padding halo)
+    if re.search(r"卷积|掩码|滤波|convolution", lo):
         shapes = re.findall(r"(\d+)\s*[×x*]\s*(\d+)", stem)
         is_corner = bool(re.search(r"左上角|右上角|左下角|右下角|角块|角上|边界|越界|填零|补零", full))
-        if len(shapes) >= 2:
-            # Usually output tile is larger, mask is smaller
+        is_edge_non_corner = bool(re.search(r"(?:上|下|左|右)边缘非角点", stem))
+        m_1d_oob = re.search(r"长\s*(\d+)\s*(?:的)?序列[^0-9]{0,15}宽\s*(\d+)", stem)
+        if m_1d_oob and re.search(r"落在序列外|越界|超出", stem):
+            L, W = int(m_1d_oob.group(1)), int(m_1d_oob.group(2))
+            if W % 2 == 1 and L >= W:
+                r = (W - 1) // 2
+                oob = r * (r + 1)
+                notes.append(f"一维居中滤波越界位置精确核算（序列长 L={L}，窗口宽 W={W}，半径 r={r}）：左端越界 {list(range(r,0,-1))} 合计 {r*(r+1)//2} 个，右端对称 {r*(r+1)//2} 个，全部输出合计越界 = {oob} 个。")
+        if is_edge_non_corner and len(shapes) == 1:
+            kh, kw = int(shapes[0][0]), int(shapes[0][1])
+            rh = (kh - 1) // 2
+            valid = (kh - rh) * kw
+            m_sum = re.search(r"像素和为\s*(\d+(?:\.\d+)?)", stem)
+            sum_txt = f"，像素和 {m_sum.group(1)} ÷ {valid} = {float(m_sum.group(1))/valid:g}" if m_sum else ""
+            notes.append(f"图像单侧边缘非角点居中 {kh}×{kw} 滤波精确核算：一侧越界 {rh} 行，图内有效覆盖 ({kh}-{rh})×{kw} = {valid} 个像素{sum_txt}。")
+        elif len(shapes) >= 2:
             (h1, w1), (h2, w2) = (int(shapes[0][0]), int(shapes[0][1])), (int(shapes[1][0]), int(shapes[1][1]))
             if h1 >= h2 and w1 >= w2:
                 oh, ow, kh, kw = h1, w1, h2, w2
@@ -1010,11 +1306,9 @@ def build_multichoice_evidence(q: str) -> str:
             rh, rw = (kh - 1) // 2, (kw - 1) // 2
             msg = (
                 f"二维卷积精确核算（输出块 {oh}×{ow}={oh*ow}，掩码 {kh}×{kw}，步长 1，半径 ({rh},{rw})）："
-                f"完整输入邻域尺寸 = ({oh}+{kh}-1)×({ow}+{kw}-1) = {in_h}×{in_w} = {in_h*in_w} 个位置。"
+                f"完整输入邻域尺寸 = ({oh}+{kh}-1)×({ow}+{kw}-1) = {in_h}×{in_w} = {in_h*in_w} 个不同输入位置（含输出 {oh*ow} + 周围光环 {in_h*in_w - oh*ow}）。"
             )
             if is_corner and kh % 2 == 1 and kw % 2 == 1:
-                # Output tile aligned to image top-left corner (0..oh-1, 0..ow-1): window spans [-rh..oh-1+rh] x [-rw..ow-1+rw],
-                # so intersection with valid image [0..H-1]x[0..W-1] (assuming H>=oh+rh, W>=ow+rw) is (oh+rh) x (ow+rw)
                 ch_in, cw_in = oh + rh, ow + rw
                 valid_cnt = ch_in * cw_in
                 pad_cnt = in_h * in_w - valid_cnt
@@ -1025,7 +1319,6 @@ def build_multichoice_evidence(q: str) -> str:
                 )
             notes.append(msg)
         elif len(shapes) == 1 and is_corner:
-            # Single-pixel centered convolution at top-left corner pixel (0,0) (e.g. 3x3 centered mask on >=3x3 image)
             kh, kw = int(shapes[0][0]), int(shapes[0][1])
             if kh % 2 == 1 and kw % 2 == 1 and 3 <= kh <= 15 and 3 <= kw <= 15:
                 rh, rw = (kh - 1) // 2, (kw - 1) // 2
@@ -1053,47 +1346,63 @@ def build_multichoice_evidence(q: str) -> str:
     if m_mb and m_gbs:
         mb_v, gbs_v = float(m_mb.group(1)), float(m_gbs.group(1))
         if gbs_v > 0:
-            t_ms = mb_v / gbs_v  # (MB) / (GB/s) = (MB) / (1000 MB/s) = (mb/gb)*1e-3 s = (mb/gb) ms
+            t_ms = mb_v / gbs_v
             notes.append(
                 f"带宽耗时单位换算：1 GB/s = 1000 MB/s（1 MB/ms），故传输 {mb_v:g} MB 数据在 {gbs_v:g} GB/s 带宽下的理论最短时间 = {mb_v:g} / {gbs_v:g} = {t_ms:.4g} ms。"
             )
 
-    # Pattern 3: SM resource limits + single-condition delta multi-choice (Q65 style)
-    if re.search(r"寄存器", stem) and re.search(r"共享内存|shared", lo) and re.search(r"驻留|占用率|块", stem):
-        m_warps = re.search(r"最多\s*(\d+)\s*个?\s*warp", stem, re.I)
+    # Pattern 3: General SM resource limits + single-condition delta (supports WITH or WITHOUT registers!)
+    if re.search(r"共享内存|shared", lo) and re.search(r"sm|驻留|占用率|块", lo):
+        m_tlim = re.search(r"(?:允许|最多|上限为?)\s*(\d+)\s*个?线程", stem)
+        m_warps = re.search(r"(?:最多|上限为?)\s*(\d+)\s*个?\s*warp", stem, re.I)
+        m_blim = re.search(r"(\d+)\s*个?块", stem)
         m_regs_sm = re.search(r"(\d+)\s*个?(?:32\s*位)?寄存器", stem)
         m_smem_sm = re.search(r"(\d+)\s*KiB\s*共享内存", stem, re.I)
+        m_tpb = re.search(r"每块\s*(\d+)\s*个?线程", stem)
         m_bw = re.search(r"每块\s*(\d+)\s*个?\s*warp", stem, re.I)
         m_rpt = re.search(r"每线程\s*(\d+)\s*个?\s*寄存器", stem)
+        m_spb_chg = re.search(r"原用\s*(\d+)\s*KiB[^0-9]{0,8}改为\s*(\d+)\s*KiB", stem, re.I)
         m_spb = re.search(r"每块(?:用|占用|需|需要)?\s*(\d+)\s*KiB\s*共享内存", stem, re.I)
-        if m_warps and m_regs_sm and m_smem_sm and m_bw and m_rpt and m_spb:
-            mw, rsm, ssm = int(m_warps.group(1)), int(m_regs_sm.group(1)), int(m_smem_sm.group(1))
-            bw, rpt, spb = int(m_bw.group(1)), int(m_rpt.group(1)), int(m_spb.group(1))
-            tpb = bw * 32
-            b_w = mw // bw
-            b_r = rsm // (tpb * rpt)
-            b_s = ssm // spb
-            base_b = min(b_w, b_r, b_s)
-            lines = [
-                f"原始场景核算（每块 {bw} warp={tpb} 线程，每块寄存器 {tpb}×{rpt}={tpb*rpt}，每块共享 {spb} KiB）："
-                f"warp 限 {b_w} 块、寄存器限 {b_r} 块、共享内存限 {b_s} 块 → 最大驻留 {base_b} 块（占用率 {base_b*bw}/{mw}={base_b*bw/mw*100:.1f}%）。"
-            ]
-            # Check per-option single-variable deltas
-            for o in ch["options"]:
-                ot = protect_math_text(o["text"])
-                ms = re.search(r"共享内存(?:降|减|改|调)[^0-9]{0,6}(\d+)\s*KiB", ot, re.I)
-                mr = re.search(r"寄存器(?:降|减|改|调)[^0-9]{0,6}(\d+)", ot)
-                if ms:
-                    ns = int(ms.group(1))
-                    nbs = ssm // ns
-                    nb = min(b_w, b_r, nbs)
-                    lines.append(f"若仅将每块共享内存改为 {ns} KiB：共享限 {nbs} 块，寄存器仍限 {b_r} 块，warp 限 {b_w} 块 → 实际驻留 {nb} 块（占用率 {nb*bw/mw*100:.1f}%）。")
-                if mr:
-                    nr = int(mr.group(1))
-                    nbr = rsm // (tpb * nr)
-                    nb = min(b_w, nbr, b_s)
-                    lines.append(f"若仅将每线程寄存器改为 {nr}：寄存器限 {nbr} 块，共享仍限 {b_s} 块，warp 限 {b_w} 块 → 实际驻留 {nb} 块（占用率 {nb*bw/mw*100:.1f}%）。")
-            notes.append("\n".join(lines))
+        if m_smem_sm and (m_tpb or m_bw) and (m_spb or m_spb_chg):
+            ssm = int(m_smem_sm.group(1))
+            tpb = int(m_tpb.group(1)) if m_tpb else int(m_bw.group(1)) * 32
+            bw = tpb // 32
+            mw = int(m_warps.group(1)) if m_warps else (int(m_tlim.group(1)) // 32 if m_tlim else 64)
+            blim = int(m_blim.group(1)) if m_blim else 999
+            b_w = min(blim, mw // bw)
+            if m_regs_sm and m_rpt and m_spb:
+                rsm, rpt, spb = int(m_regs_sm.group(1)), int(m_rpt.group(1)), int(m_spb.group(1))
+                b_r = rsm // (tpb * rpt)
+                b_s = ssm // spb
+                base_b = min(b_w, b_r, b_s)
+                lines = [
+                    f"原始场景核算（每块 {bw} warp={tpb} 线程，每块寄存器 {tpb}×{rpt}={tpb*rpt}，每块共享 {spb} KiB）："
+                    f"warp/块限 {b_w} 块、寄存器限 {b_r} 块、共享内存限 {b_s} 块 → 最大驻留 {base_b} 块（占用率 {base_b*bw}/{mw}={base_b*bw/mw*100:.1f}%）。"
+                ]
+                for o in ch["options"]:
+                    ot = protect_math_text(o["text"])
+                    ms = re.search(r"共享内存(?:降|减|改|调)[^0-9]{0,6}(\d+)\s*KiB", ot, re.I)
+                    mr = re.search(r"寄存器(?:降|减|改|调)[^0-9]{0,6}(\d+)", ot)
+                    if ms:
+                        ns = int(ms.group(1))
+                        nbs = ssm // ns
+                        nb = min(b_w, b_r, nbs)
+                        lines.append(f"若仅将每块共享内存改为 {ns} KiB：共享限 {nbs} 块，寄存器仍限 {b_r} 块，warp 限 {b_w} 块 → 实际驻留 {nb} 块（占用率 {nb*bw/mw*100:.1f}%）。")
+                    if mr:
+                        nr = int(mr.group(1))
+                        nbr = rsm // (tpb * nr)
+                        nb = min(b_w, nbr, b_s)
+                        lines.append(f"若仅将每线程寄存器改为 {nr}：寄存器限 {nbr} 块，共享仍限 {b_s} 块，warp 限 {b_w} 块 → 实际驻留 {nb} 块（占用率 {nb*bw/mw*100:.1f}%）。")
+                notes.append("\n".join(lines))
+            elif m_spb_chg:
+                s0, s1 = int(m_spb_chg.group(1)), int(m_spb_chg.group(2))
+                b0 = min(b_w, ssm // s0)
+                b1 = min(b_w, ssm // s1)
+                notes.append(
+                    f"SM 共享内存变更驻留精确核算（每 SM 上限 {mw*32} 线程={mw} warp、{blim} 块、{ssm} KiB 共享内存，每块 {tpb} 线程={bw} warp）："
+                    f"原用 {s0} KiB 时共享限 floor({ssm}/{s0})={ssm//s0} 块，线程/块限 {b_w} 块 → 驻留 {b0} 块（{b0*tpb} 线程，占用率 {b0*bw}/{mw}={b0*bw/mw*100:.2f}%）；"
+                    f"改为 {s1} KiB 后共享限 floor({ssm}/{s1})={ssm//s1} 块 → 驻留 {b1} 块（{b1*tpb} 线程，占用率 {b1*bw}/{mw}={b1*bw/mw*100:.2f}%）。"
+                )
 
     return "\n".join(notes)
 
