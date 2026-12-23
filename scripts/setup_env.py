@@ -177,6 +177,7 @@ def setup_models(mirror, skip_4b, skip_embedding, yes):
 
 def verify_assets():
     step("步骤 4/4：核验知识库与索引文件完整性")
+    data_dir = (ROOT / "data") if (ROOT / "data").is_dir() else ROOT
     required = [
         "knowledge.sqlite3",
         "rag_index.npz",
@@ -185,17 +186,19 @@ def verify_assets():
         "procedures.sqlite3",
         "procedure_index.npz",
     ]
-    missing = [f for f in required if not (ROOT / f).is_file()]
+    missing = [f for f in required if not (data_dir / f).is_file()]
     if missing:
         print(f"! 缺少核心索引文件: {missing}")
         return False
     print("✓ 全部知识库与向量/流程索引文件完整！")
     print("\n现在可以启动知识库了：")
+    print("  • 全平台通用入口: python run.py")
     if sys.platform == "win32":
-        print("  • Windows (自动 GPU/CPU): 双击 启动RAG增强版.bat")
-        print("  • Windows (纯 CPU 模式) : 双击 启动RAG增强版(纯CPU).bat")
+        print("  • Windows 双击 : scripts\\windows\\start.bat (纯 CPU 用 start_cpu.bat)")
+    elif sys.platform == "darwin":
+        print("  • macOS 双击   : scripts/macos/start.command")
     else:
-        print("  • macOS / Linux        : ./start_rag_mac_linux.sh")
+        print("  • Linux 运行   : ./scripts/linux/start.sh")
     return True
 
 

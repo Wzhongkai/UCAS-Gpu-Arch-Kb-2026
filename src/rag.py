@@ -14,9 +14,10 @@ import quant
 import search
 
 ROOT = Path(__file__).resolve().parents[1]
-INDEX_NPZ = ROOT / "rag_index.npz"
-INDEX_META = ROOT / "rag_index.meta.json"
-BOOKS_JSON = ROOT / "rag_books.json"
+DATA_DIR = ROOT / "data" if (ROOT / "data").is_dir() else ROOT
+INDEX_NPZ = DATA_DIR / "rag_index.npz"
+INDEX_META = DATA_DIR / "rag_index.meta.json"
+BOOKS_JSON = DATA_DIR / "rag_books.json"
 QUERY_INSTRUCT = "Instruct: Given a GPU architecture, CUDA, OpenCL, or Triton exam question, retrieve the most relevant lecture slides, study notes, and reference book excerpts.\nQuery: "
 
 _lock = threading.Lock()

@@ -450,8 +450,9 @@ class ProcedureIndex:
 
     def __init__(self, root: Path):
         self.root = Path(root)
-        self.db_path = self.root / "procedures.sqlite3"
-        self.vec_path = self.root / "procedure_index.npz"
+        data_dir = (self.root / "data") if (self.root / "data").is_dir() else self.root
+        self.db_path = data_dir / "procedures.sqlite3"
+        self.vec_path = data_dir / "procedure_index.npz"
         self.cards: List[ProcedureCard] = list(PROCEDURES)
         self.card_tokens: Dict[str, set] = {}
         self.idf: Dict[str, float] = {}

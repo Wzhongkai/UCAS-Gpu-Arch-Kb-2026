@@ -152,7 +152,8 @@ def run():
   try:server=AppServer((host,p),Handler)
   except OSError:continue
   try:
-   search.init(root/'knowledge.sqlite3')
+   db_file=(root/'data'/'knowledge.sqlite3') if (root/'data'/'knowledge.sqlite3').is_file() else (root/'knowledge.sqlite3')
+   search.init(db_file)
    answers.restore_upgrade()
    open_page(p)
    server.serve_forever()

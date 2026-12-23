@@ -16,12 +16,13 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-DB_PATH = ROOT / "knowledge.sqlite3"
+DATA_DIR = ROOT / "data" if (ROOT / "data").is_dir() else ROOT
+DB_PATH = DATA_DIR / "knowledge.sqlite3"
 BOOKS_DIR = ROOT / "books"
 EMB_MODEL = ROOT / "models" / "embeddings" / "Qwen3-Embedding-0.6B-Q8_0.gguf"
-INDEX_NPZ = ROOT / "rag_index.npz"
-INDEX_META = ROOT / "rag_index.meta.json"
-BOOKS_JSON = ROOT / "rag_books.json"
+INDEX_NPZ = DATA_DIR / "rag_index.npz"
+INDEX_META = DATA_DIR / "rag_index.meta.json"
+BOOKS_JSON = DATA_DIR / "rag_books.json"
 HOST = "127.0.0.1"
 
 

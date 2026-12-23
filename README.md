@@ -83,10 +83,7 @@ python run.py ai           # 可选：配置在线 AI（Antigravity / Codex / De
 ├── src/                          # 核心源码（混合 RAG、流程验算器、两阶段多选复核、Web 服务）
 ├── app/                          # 前端 Web UI 与本地 KaTeX 静态资源
 ├── books/                        # 自编开源 Markdown 笔记（Ascend C 模板 + 核心原子事实推论手册）
-├── knowledge.sqlite3             # 课程课件与考点数据库
-├── procedures.sqlite3            # 31 个通用解题流程卡片库
-├── procedure_index.npz           # 解题流程向量索引
-└── rag_index.npz / meta / json   # 7,278 块离线混合 RAG 向量索引与元数据
+└── data/                         # 离线知识库与向量/流程索引（knowledge.sqlite3 / procedures.* / rag_index.*）
 ```
 
 ---
