@@ -24,8 +24,8 @@
 
 ### 1. 克隆仓库
 ```bash
-git clone https://github.com/Wzhongkai/UCAS-Arch-Kb-2026.git
-cd UCAS-Arch-Kb-2026
+git clone https://github.com/Wzhongkai/UCAS-Gpu-Arch-Kb-2026.git
+cd UCAS-Gpu-Arch-Kb-2026
 ```
 
 ### 2. 运行一键环境配置脚本（自动装 `numpy`、下载 `llama-server` 与开源 GGUF 模型）
