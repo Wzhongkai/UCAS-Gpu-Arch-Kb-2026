@@ -375,7 +375,7 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                         flush=True,
                     )
                 if PROC_MODE == "auto":
-                    if diag["status"] == "adopted" and diag["pick"]:
+                    if diag["status"] == "adopted" and diag["pick"] and not shared_ctx:
                         # Deterministic option binding: letter CANNOT be altered!
                         body = f"【解题流程验算 · {diag['goal']}】\n{diag['trace']}\n核对选项后唯一匹配 {diag['pick']}。\n最终答案 {diag['pick']}"
                         if notify:
