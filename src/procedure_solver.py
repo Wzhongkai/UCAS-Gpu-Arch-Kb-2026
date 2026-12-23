@@ -478,9 +478,9 @@ def _eval_conv_1d(stem: str):
 
 def _eval_smem_bank(stem: str, num_banks: int):
     lo = stem.lower()
-    # Pattern A: 2D array stride s[lane][col] with float s[R][C]
-    m_arr = re.search(r"(?:float|int|uint32_t)\s+\w+\s*\[\s*(\d+)\s*\]\s*\[\s*(\d+)\s*\]", lo)
-    m_acc = re.search(r"\[\s*lane\s*\]\s*\[\s*(\d+)\s*\]", lo)
+    # Pattern A: 2D array stride smem[lane/threadIdx.x/...][col] with 4-byte element type
+    m_arr = re.search(r"(?:float|int|uint32_t|int32_t)\s+\w+\s*\[\s*(\d+)\s*\]\s*\[\s*(\d+)\s*\]", lo)
+    m_acc = re.search(r"\[\s*(?:lane|threadidx\.x|threadidx\.y|tid|tx|ty|t|i|row)\s*\]\s*\[\s*(\d+)\s*\]", lo)
     if m_arr and m_acc:
         rows, cols = int(m_arr.group(1)), int(m_arr.group(2))
         col = int(m_acc.group(1))
@@ -492,7 +492,7 @@ def _eval_smem_bank(stem: str, num_banks: int):
             counts[b] = counts.get(b, 0) + 1
         rounds = max(counts.values())
         g = math.gcd(cols, num_banks)
-        trace = f"s[lane][{col}] 步长={cols} 字，gcd({cols}, {num_banks})={g}，32 个 lane 映射到 {len(counts)} 个 bank，最大冲突度={rounds} 路"
+        trace = f"二维数组按列访问 [{rows}][{cols}] 第 {col} 列，每行 {cols} 个 4B 元素（字节步长 {cols*4} B，字步长 {cols}），gcd({cols}, {num_banks})={g}，32 个线程映射到 {len(counts)} 个 bank，最大冲突度={rounds} 路"
         return rounds, trace
 
     # Pattern B: lane ranges reading specific word addresses with broadcast
@@ -1105,7 +1105,27 @@ def build_multichoice_evidence(q: str) -> str:
                 f"涉及 128 B 缓存行 = {cl128}（共 {len(cl128)} 行）。"
             )
 
-    # Pattern 1h: 32-Bank Shared Memory column stride conflict (gcd rule)
+    # Pattern 1h: 32-Bank Shared Memory column/2D-array stride conflict (gcd rule)
+    m_sm2d = re.search(r"(?:float|int|uint32_t|int32_t)\s+(\w+)\s*\[\s*(\d+)\s*\]\s*\[\s*(\d+)\s*\]", stem_lo)
+    if m_sm2d and "bank" in stem_lo:
+        arr_n, r2d, c2d = m_sm2d.group(1), int(m_sm2d.group(2)), int(m_sm2d.group(3))
+        m_col_acc = re.search(r"\[\s*(?:lane|threadidx\.x|threadidx\.y|tid|tx|ty|t|i|row)\s*\]\s*\[\s*(\d+)\s*\]", stem_lo)
+        m_row_acc = re.search(r"\[\s*(\d+)\s*\]\s*\[\s*(?:lane|threadidx\.x|threadidx\.y|tid|tx|ty|t|i|col)\s*\]", stem_lo)
+        if m_col_acc and r2d >= 32:
+            col_i = int(m_col_acc.group(1))
+            g2d = math.gcd(c2d, 32)
+            notes.append(
+                f"32-Bank 共享内存二维数组列访问精确核算（{arr_n}[{r2d}][{c2d}]，4字节/元素）："
+                f"线程 t 访问 {arr_n}[t][{col_i}]，字节地址 = (t×{c2d}+{col_i})×4，4字节字偏移 = t×{c2d}+{col_i}，"
+                f"bank 号 = (t×{c2d}+{col_i}) % 32。因 gcd({c2d}, 32) = {g2d}，"
+                + ("32 个线程落入 32 个不同 bank，无冲突（0 路）！" if g2d == 1 else f"32 个线程映射至 {32//g2d} 个 bank，每个 bank 被 {g2d} 个线程访问不同地址，产生 {g2d} 路 Bank Conflict！")
+            )
+        elif m_row_acc and c2d >= 32:
+            row_i = int(m_row_acc.group(1))
+            notes.append(
+                f"32-Bank 共享内存二维数组行访问精确核算（{arr_n}[{r2d}][{c2d}]，4字节/元素）："
+                f"线程 t 访问 {arr_n}[{row_i}][t]，字偏移步长 = 1，bank 号 = ({row_i}×{c2d}+t) % 32，32 个线程落入 32 个不同 bank，无冲突（0 路）！"
+            )
     if re.search(r"32\s*个?\s*bank", stem_lo) and re.search(r"每行.*(?:元素|步长|跨度)|第\s*t\s*行", stem_lo):
         cand_nums = sorted({int(x) for x in re.findall(r"\b(\d{1,4})\b", full) if 2 <= int(x) <= 2048})
         stride_notes = [f"步长={s}: gcd({s},32)={math.gcd(s,32)}({'无冲突/落32个不同bank' if math.gcd(s,32)==1 else f'{math.gcd(s,32)}路冲突'})" for s in cand_nums if s not in (32, 2)]
