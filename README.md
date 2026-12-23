@@ -28,30 +28,23 @@ git clone https://github.com/Wzhongkai/UCAS-Gpu-Arch-Kb-2026.git
 cd UCAS-Gpu-Arch-Kb-2026
 ```
 
-### 2. 按操作系统一键配置环境（自动装 `numpy`、下载 `llama-server` 与开源 GGUF 模型）
-- **Windows**：双击运行 **`scripts/windows/setup.bat`**（独显启 Vulkan 加速可加 `--gpu`）
-- **macOS**：
-  ```bash
-  chmod +x scripts/macos/*.command
-  ./scripts/macos/setup.command
-  ```
-- **Linux**：
-  ```bash
-  chmod +x scripts/linux/*.sh
-  ./scripts/linux/setup.sh
-  ```
+### 2. 一键自动识别启动（推荐，全平台通用）
+仓库根目录提供单一自动识别脚本 **`run.py`**，自动判断 Windows / macOS / Linux 及硬件加速（Vulkan / Metal / CPU）；**首次运行若缺少依赖或模型会自动拉起配置向导**：
+```bash
+python run.py              # 自动识别平台：首次自动配置，随后直接启动知识库
+python run.py setup        # 显式运行环境与模型配置（Windows 独显加 --gpu，只用在线 AI 加 --skip-4b）
+python run.py --cpu        # 强制纯 CPU 启动
+python run.py --no-audit   # 关闭多选二阶段复核（纯 CPU 机器提速）
+python run.py ai           # 可选：配置在线 AI（Antigravity / Codex / DeepSeek）
+```
+
+### 3. 或按操作系统双击平台专用脚本（位于 `scripts/`）
+- **Windows**：`scripts/windows/setup.bat` → `scripts/windows/start.bat`（纯 CPU 用 `start_cpu.bat`）
+- **macOS**：`scripts/macos/setup.command` → `scripts/macos/start.command`（Apple Silicon 自动启用 Metal 加速）
+- **Linux**：`./scripts/linux/setup.sh` → `./scripts/linux/start.sh`
 
 > 默认优先走国内 `hf-mirror.com` 镜像并支持断点续传与 SHA256 校验；使用官方源可加 `--mirror hf`。  
-> 若仅使用在线 AI（DeepSeek / Codex / Antigravity），可加 `--skip-4b` 跳过 2.33 GB 离线模型下载。
-
-### 3. 按操作系统启动知识库
-- **Windows**：双击 **`scripts/windows/start.bat`**（强制纯 CPU 用 `scripts/windows/start_cpu.bat`）
-- **macOS**：双击或运行 **`scripts/macos/start.command`**（Apple Silicon 自动启用 Metal 加速）
-- **Linux**：运行 **`./scripts/linux/start.sh`**（支持 `--cpu` 强制 CPU、`--no-audit` 关闭多选二阶段复核提速）
-
-> 每个平台目录下均配套提供 `setup_ai`（可选配置在线 AI）与 `download_models`（单独下载/续传模型）。
-
-浏览器会自动打开本地 Web 界面（默认 `http://127.0.0.1:17640/`）。
+> 浏览器会自动打开本地 Web 界面（默认 `http://127.0.0.1:17640/`）。
 
 ---
 
@@ -80,8 +73,9 @@ cd UCAS-Gpu-Arch-Kb-2026
 ## 仓库目录结构
 
 ```text
+├── run.py                        # 全平台自动识别入口（自动判断 OS 与硬件，首次自动配置并启动）
 ├── requirements.txt              # Python 依赖（仅需 numpy）
-├── scripts/                      # 按平台分类的启动与配置脚本
+├── scripts/                      # 按平台分类的双击/终端脚本
 │   ├── setup_env.py              # 跨平台核心环境配置脚本
 │   ├── windows/                  # Windows (.bat): setup / start / start_cpu / setup_ai / download_models / rebuild_rag
 │   ├── macos/                    # macOS (.command): setup / start / setup_ai / download_models
