@@ -28,22 +28,28 @@ git clone https://github.com/Wzhongkai/UCAS-Gpu-Arch-Kb-2026.git
 cd UCAS-Gpu-Arch-Kb-2026
 ```
 
-### 2. 一键配置环境（自动装 `numpy`、下载 `llama-server` 与开源 GGUF 模型）
-- **Windows**：双击运行 **`setup.bat`**（有独显想开启 Vulkan 加速可在终端执行 `setup.bat --gpu`）
-- **macOS / Linux**：
+### 2. 按操作系统一键配置环境（自动装 `numpy`、下载 `llama-server` 与开源 GGUF 模型）
+- **Windows**：双击运行 **`scripts/windows/setup.bat`**（独显启 Vulkan 加速可加 `--gpu`）
+- **macOS**：
   ```bash
-  chmod +x setup.sh start.sh scripts/*.sh scripts/*.command
-  ./setup.sh
+  chmod +x scripts/macos/*.command
+  ./scripts/macos/setup.command
+  ```
+- **Linux**：
+  ```bash
+  chmod +x scripts/linux/*.sh
+  ./scripts/linux/setup.sh
   ```
 
-> 默认优先走国内 `hf-mirror.com` 镜像并支持断点续传与 SHA256 校验；如使用官方源可加 `--mirror hf`。  
+> 默认优先走国内 `hf-mirror.com` 镜像并支持断点续传与 SHA256 校验；使用官方源可加 `--mirror hf`。  
 > 若仅使用在线 AI（DeepSeek / Codex / Antigravity），可加 `--skip-4b` 跳过 2.33 GB 离线模型下载。
 
-### 3. 启动知识库
-- **Windows**：双击 **`start.bat`**（默认自动检测独显/CPU；强制纯 CPU 可用 `start.bat --cpu` 或 `scripts/start_cpu.bat`）
-- **macOS / Linux**：运行 **`./start.sh`**（Apple Silicon 自动启用 Metal 加速；强制纯 CPU 可加 `--cpu`，关闭多选二阶段复核提速可加 `--no-audit`）
+### 3. 按操作系统启动知识库
+- **Windows**：双击 **`scripts/windows/start.bat`**（强制纯 CPU 用 `scripts/windows/start_cpu.bat`）
+- **macOS**：双击或运行 **`scripts/macos/start.command`**（Apple Silicon 自动启用 Metal 加速）
+- **Linux**：运行 **`./scripts/linux/start.sh`**（支持 `--cpu` 强制 CPU、`--no-audit` 关闭多选二阶段复核提速）
 
-> 进阶与备用脚本已全部收拢在 `scripts/` 目录：`setup_ai.{bat,sh}`（配置在线 AI）、`download_models.{bat,sh}`（单独下模型）、`rebuild_rag.bat`（重建向量索引）、`start_mac.command`（macOS Finder 双击启动）。
+> 每个平台目录下均配套提供 `setup_ai`（可选配置在线 AI）与 `download_models`（单独下载/续传模型）。
 
 浏览器会自动打开本地 Web 界面（默认 `http://127.0.0.1:17640/`）。
 
@@ -74,10 +80,12 @@ cd UCAS-Gpu-Arch-Kb-2026
 ## 仓库目录结构
 
 ```text
-├── setup.bat / setup.sh          # 一键环境配置（依赖 + llama-server + 开源模型下载）
-├── start.bat / start.sh          # 一键启动知识库（支持 --cpu / --no-audit）
 ├── requirements.txt              # Python 依赖（仅需 numpy）
-├── scripts/                      # 进阶与备用脚本（在线 AI 配置、纯 CPU、重打索引、macOS .command）
+├── scripts/                      # 按平台分类的启动与配置脚本
+│   ├── setup_env.py              # 跨平台核心环境配置脚本
+│   ├── windows/                  # Windows (.bat): setup / start / start_cpu / setup_ai / download_models / rebuild_rag
+│   ├── macos/                    # macOS (.command): setup / start / setup_ai / download_models
+│   └── linux/                    # Linux (.sh): setup / start / setup_ai / download_models
 ├── docs/                         # 课程覆盖表、历史回归记录与备用静态检索页
 ├── src/                          # 核心源码（混合 RAG、流程验算器、两阶段多选复核、Web 服务）
 ├── app/                          # 前端 Web UI 与本地 KaTeX 静态资源
