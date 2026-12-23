@@ -80,7 +80,6 @@ python run.py ai           # 可选：配置在线 AI（Antigravity / Codex / De
 │   ├── windows/                  # Windows (.bat): setup / start / start_cpu / setup_ai / download_models / rebuild_rag
 │   ├── macos/                    # macOS (.command): setup / start / setup_ai / download_models
 │   └── linux/                    # Linux (.sh): setup / start / setup_ai / download_models
-├── docs/                         # 课程覆盖表、历史回归记录与备用静态检索页
 ├── src/                          # 核心源码（混合 RAG、流程验算器、两阶段多选复核、Web 服务）
 ├── app/                          # 前端 Web UI 与本地 KaTeX 静态资源
 ├── books/                        # 自编开源 Markdown 笔记（Ascend C 模板 + 核心原子事实推论手册）
