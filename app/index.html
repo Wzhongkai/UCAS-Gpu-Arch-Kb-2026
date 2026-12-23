@@ -7,6 +7,7 @@
 <main class="wrap"><section id="recovery" class="panel" hidden><h2>备用检索</h2><p>请选择便携包中的 knowledge.sqlite3。这里可离线查资料、看原页和练习。要使用模型，请直接双击启动程序。</p><input type="file" id="pick" accept=".sqlite3,.db"></section>
 <section id="search">
 <div class="panel head"><div class="entry"><textarea id="q" rows="2" aria-label="输入题目或关键词" placeholder="粘贴题干和 A、B、C、D 选项，或输入中英文关键词。计算题自动验算，支持 05:16 跳页"></textarea><div class="submit"><button type="button" class="primary" id="go" title="检索资料并解答。Ctrl + Enter 只查资料" aria-keyshortcuts="Enter Control+Enter">检索</button></div></div>
+<details id="ctxWrap" class="ctxbox"><summary>公共代码 / 背景材料 <span id="ctxStat" class="tag" hidden></span><small class="muted">（同一段程序配多道小题时贴此处，自动前缀 KV Cache 复用加速）</small></summary><textarea id="sharedCtx" rows="4" class="code" aria-label="公共代码或背景材料" placeholder="粘贴多道小题共用的 CUDA / Ascend C / Triton 程序或长材料；粘贴一次后，上方连续提交多道小题会自动复用前缀 KV Cache，无需重复粘贴"></textarea><div class="line tight"><button type="button" id="clearCtx">清空公共代码</button><small class="muted">提交新题时若无需此代码，请点清空。</small></div></details>
 <div id="samples" class="line"><span>快速查找</span><button data-query="warp divergence">Warp 分歧</button><button data-query="bank conflict">Bank 冲突</button><button data-query="Triton">Triton</button><button data-query="Orin 统一内存">Orin 统一内存</button><button data-query="05:16">05:16</button><span class="tip">Shift + Enter 换行　/ 聚焦</span></div>
 </div>
 <div class="filters"><div id="tabs"></div><select id="chapter" aria-label="按章节筛选"></select></div>

@@ -64,17 +64,18 @@ class Handler(BaseHTTPRequestHandler):
     if path=='/api/select':return self.send(engine.select(d.get('size','')))
     if path=='/api/cancel':return self.send(answers.cancel(d.get('id','')))
     if path=='/api/tasks':
-     q=d.get('q','').strip();c=int(d.get('c',0))
+     q=d.get('q','').strip();c=int(d.get('c',0));shared_ctx=str(d.get('shared_ctx','')).strip()
      if not q:raise ValueError('请输入题目。')
      # Choose per submission. When the device is offline, avoid even a DNS lookup.
      # A network failure after submission is handled in engine.generate.
      selection=providers.offline_settings() if d.get('offline') is True or d.get('online') is False else providers.current()
      style=d.get('detail','auto' if 'brief' not in d else ('brief' if d['brief'] is True else 'normal'))
      if style not in ('auto','brief','normal'):raise ValueError('未知解答长度，请重新打开设置。')
-     force=d.get('force') is True or choice_output.explicit_coding(q)
+     force=d.get('force') is True or bool(shared_ctx) or choice_output.explicit_coding(q)
      online_ok=selection.online_ready
      short=not force and style=='brief'
      ctx=search.context(q,c,brief=short,max_refs=10)
+     if shared_ctx:ctx['shared_ctx']=shared_ctx
      if ctx['rule'] and not force:
       return self.send(dict(direct=ctx['rule']))
      if not ctx['context']:ctx['context']='未检索到直接依据，请标明不确定。'

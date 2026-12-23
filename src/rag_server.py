@@ -42,6 +42,7 @@ USE_MULTI_AUDIT = os.environ.get("GPU_KB_MULTI_AUDIT", "1") != "0"  # Pass-2 tar
 USE_CALC_TOOL = os.environ.get("GPU_KB_CALC_TOOL", "0") == "1"  # Off by default; replaced by procedure_solver
 PROC_MODE = os.environ.get("GPU_KB_PROC_MODE", "auto").lower()  # auto | shadow | off
 USE_GPU = os.environ.get("GPU_KB_USE_GPU", "auto").lower()      # auto | 1 | 0
+CTX_SIZE = int(os.environ.get("GPU_KB_CTX", "16384"))           # 16K native context with q8_0 KV cache (~1.2 GiB)
 
 if USE_CALC_TOOL:
     import calc_tool
@@ -209,7 +210,10 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                 "--api-key", engine.token,
                 "--no-webui",
                 "-m", str(target_weights.resolve()),
-                "-c", "8192",
+                "-c", str(CTX_SIZE),
+                "-fa", "on",
+                "-ctk", "q8_0",
+                "-ctv", "q8_0",
                 "-np", "1",
             ]
             if backend == "vulkan" and vk_device:
@@ -222,7 +226,7 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
             if sys.platform == "win32":
                 popen_kw["creationflags"] = 0x08000000
             env = os.environ.copy()
-            env.setdefault("LLAMA_ARG_CACHE_RAM", "0")
+            env.setdefault("LLAMA_ARG_CACHE_RAM", "512")
             if sys.platform.startswith("linux"):
                 ld = env.get("LD_LIBRARY_PATH", "")
                 env["LD_LIBRARY_PATH"] = f"{exe_path.parent}:{ld}" if ld else str(exe_path.parent)
@@ -277,9 +281,11 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
             tool = d.get("gemm")
             proof = tool.get("proof", "") if tool else ""
             verified = tool.get("pick", "") if tool else ""
+            shared_ctx = (d.get("shared_ctx") or "").strip()
+            shared_prefix = (f"【公共代码/背景材料】\n{shared_ctx}\n\n") if shared_ctx else ""
 
             # ---- Tier 1 (Antigravity / Codex) & Tier 2 (DeepSeek) Online Route ----
-            # If online fails, fall cleanly into our optimized 8K + Procedure Solver local path below!
+            # If online fails, fall cleanly into our optimized 16K + Procedure Solver local path below!
             online_failed = False
             if _has_online(conf):
                 brief_online = bool(d.get("brief")) and choice
@@ -291,7 +297,7 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                         if "partial" not in event:
                             notify(event)
                 o_checked = ("\n【本机矩阵工具】\n" + proof) if proof else ""
-                o_user = ("资料\n" + context + "\n题目\n" + q + o_checked + "\n" + o_dir).replace("<|", "〈|").replace("<think>", "")
+                o_user = (shared_prefix + "资料\n" + context + "\n题目\n" + q + o_checked + "\n" + o_dir).replace("<|", "〈|").replace("<think>", "")
                 o_reply = ""
                 cli_failed = False
 
@@ -420,7 +426,8 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                 if calc_proof:
                     checked += "\n【本机精确计算器】\n" + calc_proof
                 q_safe = procedure_rag.protect_math_text(q)
-                user = ("资料\n" + mat + "\n题目\n" + q_safe + checked + "\n" + directive).replace("<|", "〈|").replace("<think>", "")
+                # Place shared_ctx BEFORE variable RAG docs so multi-question groups over the same code get 100% KV cache prefix hits!
+                user = (shared_prefix + "资料\n" + mat + "\n题目\n" + q_safe + checked + "\n" + directive).replace("<|", "〈|").replace("<think>", "")
                 prefix = "<think>\n\n</think>\n\n" if active_sz == "8B" else ""
                 return "<|im_start|>system\n" + cur_prompt + "<|im_end|>\n<|im_start|>user\n" + user + "<|im_end|>\n<|im_start|>assistant\n" + prefix
 
@@ -437,10 +444,10 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
             def run_once(cur_prompt, allow_tool_hide):
                 nonlocal cur_ctx
                 txt = build_txt(cur_ctx, cur_prompt)
-                if len(txt.encode("utf8")) + limit + 72 > 8192:
-                    while len(engine.call(engine.port, "/tokenize", dict(content=txt, add_special=True))["tokens"]) + limit + 72 > 8192:
+                if len(txt.encode("utf8")) + limit + 72 > CTX_SIZE:
+                    while len(engine.call(engine.port, "/tokenize", dict(content=txt, add_special=True))["tokens"]) + limit + 72 > CTX_SIZE:
                         if len(cur_ctx) < 200:
-                            raise ValueError("题面过长，请缩短代码或拆成单题。")
+                            raise ValueError("题面或公共代码过长，请适当缩短后重试。")
                         cur_ctx = cur_ctx[: max(200, len(cur_ctx) - 400)]
                         txt = build_txt(cur_ctx, cur_prompt)
 
@@ -665,7 +672,7 @@ def main():
     patch_engine_8k_gpu(exe_path, vk_dev, backend=backend, vram_mib=vram_mib)
     print(
         f"[RAG Server] Runtime={exe_path.name if exe_path else 'None'}, Backend={backend}, "
-        f"GPU={vk_dev or backend}({vram_mib}MiB), Model={engine.size}, Context=8192, ProcMode={PROC_MODE}",
+        f"GPU={vk_dev or backend}({vram_mib}MiB), Model={engine.size}, Context={CTX_SIZE}(q8_0 KV), ProcMode={PROC_MODE}",
         flush=True,
     )
     server.launch()

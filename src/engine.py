@@ -12,7 +12,7 @@ try:
 except OSError:pass
 weights=root/'models'/models[size][0]
 active_size=''
-CTX_SIZE=8192
+CTX_SIZE=int(os.environ.get('GPU_KB_CTX','16384'))
 def has_model(name):
  if name not in models:return False
  f=root/'models'/models[name][0]
@@ -85,13 +85,14 @@ def start(target_size=None):
    s.bind((host,0));port=s.getsockname()[1]
   ngl='99' if (sys.platform=='darwin' and platform.machine().lower() in ('arm64','aarch64')) else '0'
   env=os.environ.copy()
+  env.setdefault('LLAMA_ARG_CACHE_RAM','512')
   if sys.platform.startswith('linux'):
    ld=env.get('LD_LIBRARY_PATH','')
    env['LD_LIBRARY_PATH']=(str(exe.parent)+':'+ld) if ld else str(exe.parent)
   popen_kw=dict(stdin=subprocess.DEVNULL,cwd=exe.parent,env=env)
   if sys.platform=='win32':popen_kw['creationflags']=0x08000000
   with open(os.devnull,'wb') as f:
-   proc=subprocess.Popen([str(exe),'--host',host,'--port',str(port),'--api-key',token,'--no-webui','-m',str(target_weights.resolve()),'-ngl',ngl,'-c',str(CTX_SIZE),'-np','1','-t',str(threads),'-tb',str(min(8,threads+2))],stdout=f,stderr=f,**popen_kw)
+   proc=subprocess.Popen([str(exe),'--host',host,'--port',str(port),'--api-key',token,'--no-webui','-m',str(target_weights.resolve()),'-ngl',ngl,'-c',str(CTX_SIZE),'-fa','on','-ctk','q8_0','-ctv','q8_0','-np','1','-t',str(threads),'-tb',str(min(8,threads+2))],stdout=f,stderr=f,**popen_kw)
   active_size=want
  for _ in range(600):
   if not proc or proc.poll()!=None:raise RuntimeError(want+' 引擎已退出，请检查模型文件和可用内存，或切换 4B。')

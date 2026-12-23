@@ -96,7 +96,8 @@ async function run(ask,force=false){
  let q=$('q').value.trim();if(!q&&kind!=='检索'&&kind!=='收藏'){kind='';$('chapter').value='0'}
  await search();
  if(!file&&q&&ask&&!/^\d+[:：]\d+$/.test(q)){
-  const v=await api('tasks',{q,c,offline:navigator.onLine===false,force,detail:storage.get('detail-v3','auto')},true);if(v.direct){if(q!==last)return;const sheet=$('judgment').querySelector('.mathhint')?.outerHTML||'';$('judgment').hidden=false;$('judgment').innerHTML=($('judgment').querySelector('.compare')?.outerHTML||'')+'<div class="answer"><b>'+esc(v.direct.mode)+'</b><div>'+br(v.direct.answer)+'</div><div class="line space">'+(v.direct.ref?button(v.direct.ref,'核对考点'):'')+'<button id="forceAsk">另请模型解释</button></div></div>'+sheet;return}taskId=v.item.id;accept(v);if(q===last){$('judgment').hidden=false;$('judgment').insertAdjacentHTML('beforeend','<div class="line tasklink">'+button('@'+taskId,'打开本题模型解答','primary')+'<small>可继续检索，后台解答会保存在本次运行中</small></div>')}tell('已在后台解答，可继续查资料')
+  const shared_ctx=($('sharedCtx')?.value||'').trim();
+  const v=await api('tasks',{q,shared_ctx,c,offline:navigator.onLine===false,force,detail:storage.get('detail-v3','auto')},true);if(v.direct){if(q!==last)return;const sheet=$('judgment').querySelector('.mathhint')?.outerHTML||'';$('judgment').hidden=false;$('judgment').innerHTML=($('judgment').querySelector('.compare')?.outerHTML||'')+'<div class="answer"><b>'+esc(v.direct.mode)+'</b><div>'+br(v.direct.answer)+'</div><div class="line space">'+(v.direct.ref?button(v.direct.ref,'核对考点'):'')+'<button id="forceAsk">另请模型解释</button></div></div>'+sheet;return}taskId=v.item.id;accept(v);if(q===last){$('judgment').hidden=false;$('judgment').insertAdjacentHTML('beforeend','<div class="line tasklink">'+button('@'+taskId,'打开本题模型解答','primary')+'<small>可继续检索，后台解答会保存在本次运行中</small></div>')}tell('已在后台解答，可继续查资料')
  }
 }
 async function goto(id){
@@ -452,6 +453,12 @@ document.addEventListener('keydown',e=>{
  }
 });
 $('q').addEventListener('input',()=>{$('q').rows=Math.max(2,Math.min(7,$('q').value.split('\n').length))});
+function syncCtxBadge(){
+ const el=$('sharedCtx'),st=$('ctxStat');if(!el||!st)return;
+ const n=el.value.trim().length;st.hidden=!n;if(n)st.textContent='已挂载 '+n+' 字 · KV复用';
+}
+if($('sharedCtx'))$('sharedCtx').addEventListener('input',syncCtxBadge);
+if($('clearCtx'))$('clearCtx').onclick=()=>{if($('sharedCtx')){$('sharedCtx').value='';syncCtxBadge();tell('已清空公共代码上下文')}};
 $('go').onclick=e=>run(!e.ctrlKey);$('chapter').onchange=()=>search();$('prev').onclick=()=>{off=Math.max(0,off-24);search(false)};$('next').onclick=()=>{off+=24;search(false)};
 $('stop').onclick=()=>promptOK('退出知识库服务？','本次后台检索记录将清空，已保存的练习进度和错题不受影响。',async()=>{await api('stop',{},true);try{sessionStorage.removeItem('gpuQA')}catch{}document.body.innerHTML='<main class="wrap lead"><div class="panel"><h2>服务已退出</h2>可以关闭本页。再次使用时，请重新双击启动程序。</div></main>';meta=null});
 async function ready(){

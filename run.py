@@ -79,18 +79,25 @@ def main():
     env.setdefault("GPU_KB_USE_GPU", "auto")
     env.setdefault("GPU_KB_PROC_MODE", "auto")
     env.setdefault("GPU_KB_MULTI_AUDIT", "1")
-    env.setdefault("LLAMA_ARG_CACHE_RAM", "0")
+    env.setdefault("GPU_KB_CTX", "16384")
+    env.setdefault("LLAMA_ARG_CACHE_RAM", "512")
 
     pass_args = []
-    for a in rest:
+    i = 0
+    while i < len(rest):
+        a = rest[i]
         if a == "--cpu":
             env["GPU_KB_USE_GPU"] = "0"
         elif a == "--gpu":
             env["GPU_KB_USE_GPU"] = "1"
         elif a == "--no-audit":
             env["GPU_KB_MULTI_AUDIT"] = "0"
+        elif a == "--ctx" and i + 1 < len(rest):
+            env["GPU_KB_CTX"] = rest[i + 1]
+            i += 1
         else:
             pass_args.append(a)
+        i += 1
 
     raise SystemExit(subprocess.call([_python_exe(), str(ROOT / "src" / "rag_server.py"), *pass_args], env=env))
 

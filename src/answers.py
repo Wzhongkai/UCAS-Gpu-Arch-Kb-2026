@@ -137,7 +137,7 @@ def process(key,ctx,selection):
             if 'partial' in event:
                 db.execute("UPDATE replies SET body=? WHERE task=?",(event['partial'],key))
     try:
-        d={k:ctx[k] for k in ('directive','brief','spec','fallback','gemm') if k in ctx}
+        d={k:ctx[k] for k in ('directive','brief','spec','fallback','gemm','shared_ctx') if k in ctx}
         conf=selection if selection==providers.current() else providers.offline_settings()
         result=engine.generate(d,row['title'],ctx['context'],update,conf=conf)
         with guard:
