@@ -87,6 +87,7 @@ def install_python_deps(use_china_pypi=True):
             if ok2:
                 print(f"✓ 已在本地虚拟环境 .venv 中安装 numpy（后续 python run.py 会自动使用）。")
                 return True
+        shutil.rmtree(ROOT / ".venv", ignore_errors=True)
         print("  本地 venv 不可用，改用 --break-system-packages 安装...")
         ok3, _ = _try_pip_install(sys.executable, req_file, use_china_pypi=use_china_pypi, extra_flags=("--break-system-packages",))
         if ok3:
@@ -136,22 +137,36 @@ def _extract_archive(archive_path: Path, target_dir: Path):
                     out_f.chmod(out_f.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     else:
         with tarfile.open(archive_path, "r:*") as tin:
-            for member in tin.getmembers():
+            members = tin.getmembers()
+            symlinks = []
+            for member in members:
                 fname = Path(member.name).name
                 if not fname or member.isdir():
                     continue
                 out_f = target_dir / fname
                 if member.issym():
-                    if out_f.exists() or out_f.is_symlink():
-                        out_f.unlink()
-                    os.symlink(Path(member.linkname).name, out_f)
+                    symlinks.append((out_f, Path(member.linkname).name))
                 elif member.isfile():
                     src_f = tin.extractfile(member)
                     if src_f is not None:
+                        if out_f.is_symlink():
+                            out_f.unlink()
                         with src_f, out_f.open("wb") as dst_f:
                             shutil.copyfileobj(src_f, dst_f)
                         if "llama-" in fname or ".so" in fname or ".dylib" in fname:
-                            out_f.chmod(out_f.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                            try:
+                                out_f.chmod(out_f.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                            except OSError:
+                                pass
+            for out_f, link_target in symlinks:
+                try:
+                    if out_f.exists() or out_f.is_symlink():
+                        out_f.unlink()
+                    os.symlink(link_target, out_f)
+                except OSError:
+                    src_target = target_dir / link_target
+                    if src_target.is_file():
+                        shutil.copy2(src_target, out_f)
 
 
 def _download_and_extract_runtime(asset_url: str, target_dir: Path, label: str):

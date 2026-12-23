@@ -337,7 +337,11 @@ class EmbeddingServer:
             threads = min(8, max(2, (os.cpu_count() or 8) // 2))
             cmd += ["-ngl", "0", "-t", str(threads), "-tb", str(min(12, threads + 2))]
         self.devnull = open(os.devnull, "wb")
-        popen_kw = dict(stdin=subprocess.DEVNULL, stdout=self.devnull, stderr=self.devnull, cwd=exe.parent)
+        env = os.environ.copy()
+        if sys.platform.startswith("linux"):
+            ld = env.get("LD_LIBRARY_PATH", "")
+            env["LD_LIBRARY_PATH"] = f"{exe.parent}:{ld}" if ld else str(exe.parent)
+        popen_kw = dict(stdin=subprocess.DEVNULL, stdout=self.devnull, stderr=self.devnull, cwd=exe.parent, env=env)
         if sys.platform == "win32":
             popen_kw["creationflags"] = 0x08000000
         self.proc = subprocess.Popen(cmd, **popen_kw)

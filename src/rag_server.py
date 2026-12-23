@@ -223,6 +223,9 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                 popen_kw["creationflags"] = 0x08000000
             env = os.environ.copy()
             env.setdefault("LLAMA_ARG_CACHE_RAM", "0")
+            if sys.platform.startswith("linux"):
+                ld = env.get("LD_LIBRARY_PATH", "")
+                env["LD_LIBRARY_PATH"] = f"{exe_path.parent}:{ld}" if ld else str(exe_path.parent)
             with open(os.devnull, "wb") as f:
                 engine.proc = subprocess.Popen(cmd, stdout=f, stderr=f, env=env, **popen_kw)
             engine.active_size = want

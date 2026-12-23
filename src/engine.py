@@ -84,7 +84,11 @@ def start(target_size=None):
   with socket.socket() as s:
    s.bind((host,0));port=s.getsockname()[1]
   ngl='99' if (sys.platform=='darwin' and platform.machine().lower() in ('arm64','aarch64')) else '0'
-  popen_kw=dict(stdin=subprocess.DEVNULL,cwd=exe.parent)
+  env=os.environ.copy()
+  if sys.platform.startswith('linux'):
+   ld=env.get('LD_LIBRARY_PATH','')
+   env['LD_LIBRARY_PATH']=(str(exe.parent)+':'+ld) if ld else str(exe.parent)
+  popen_kw=dict(stdin=subprocess.DEVNULL,cwd=exe.parent,env=env)
   if sys.platform=='win32':popen_kw['creationflags']=0x08000000
   with open(os.devnull,'wb') as f:
    proc=subprocess.Popen([str(exe),'--host',host,'--port',str(port),'--api-key',token,'--no-webui','-m',str(target_weights.resolve()),'-ngl',ngl,'-c',str(CTX_SIZE),'-np','1','-t',str(threads),'-tb',str(min(8,threads+2))],stdout=f,stderr=f,**popen_kw)
