@@ -28,32 +28,22 @@ git clone https://github.com/Wzhongkai/UCAS-Gpu-Arch-Kb-2026.git
 cd UCAS-Gpu-Arch-Kb-2026
 ```
 
-### 2. 运行一键环境配置脚本（自动装 `numpy`、下载 `llama-server` 与开源 GGUF 模型）
-- **Windows**：双击运行 `一键配置环境_Windows.bat`（或在终端执行 `python setup_env.py`；有独显想开启 Vulkan 加速可加 `--gpu`）
+### 2. 一键配置环境（自动装 `numpy`、下载 `llama-server` 与开源 GGUF 模型）
+- **Windows**：双击运行 **`setup.bat`**（有独显想开启 Vulkan 加速可在终端执行 `setup.bat --gpu`）
 - **macOS / Linux**：
   ```bash
-  chmod +x setup_env_mac_linux.sh start_rag_mac_linux.sh download_models.sh setup_ai.sh
-  ./setup_env_mac_linux.sh
+  chmod +x setup.sh start.sh scripts/*.sh scripts/*.command
+  ./setup.sh
   ```
 
 > 默认优先走国内 `hf-mirror.com` 镜像并支持断点续传与 SHA256 校验；如使用官方源可加 `--mirror hf`。  
-> 若只使用在线 AI（DeepSeek / Codex / Antigravity），可加 `--skip-4b` 跳过 2.33 GB 离线模型下载。
+> 若仅使用在线 AI（DeepSeek / Codex / Antigravity），可加 `--skip-4b` 跳过 2.33 GB 离线模型下载。
 
-### 3. 启动知识库（各启动脚本用途对照）
+### 3. 启动知识库
+- **Windows**：双击 **`start.bat`**（默认自动检测独显/CPU；强制纯 CPU 可用 `start.bat --cpu` 或 `scripts/start_cpu.bat`）
+- **macOS / Linux**：运行 **`./start.sh`**（Apple Silicon 自动启用 Metal 加速；强制纯 CPU 可加 `--cpu`，关闭多选二阶段复核提速可加 `--no-audit`）
 
-仓库根目录针对不同操作系统与运行模式提供了对应的一键脚本：
-
-| 脚本文件 | 适用系统 | 作用说明 |
-|---|---|---|
-| **`启动RAG增强版.bat`** | Windows | **推荐首选**：启动混合 RAG + 8K 上下文 + 流程精确验算 + 两阶段多选复核，自动检测 Vulkan 独显加速（无独显自动回退 CPU） |
-| **`启动RAG增强版(纯CPU).bat`** | Windows | 强制纯 CPU 模式启动 RAG 增强版（无独显或独显显存不足时使用） |
-| **`启动RAG增强版(仅RAG关闭流程覆盖).bat`** | Windows | 仅用于对照测试：开启混合 RAG，但关闭确定性流程验算直接覆盖 |
-| **`start_rag_mac_linux.sh`** / **`启动RAG增强版_Mac.command`** | macOS / Linux | **macOS / Linux 首选**：启动完整 RAG 增强版（Apple Silicon 自动启用 Metal GPU 加速） |
-| **`启动知识库.bat`** / **`start_mac_linux.sh`** / **`启动知识库_Mac.command`** | Win / Mac / Linux | 原始基础版启动脚本（仅词法检索，不加载 `0.6B` 向量 RAG 与流程验算层，作为轻量兜底保留） |
-| **`一键配置环境_Windows.bat`** / **`setup_env_mac_linux.sh`** | Win / Mac / Linux | 首次 clone 后的一键环境安装（装 `numpy`、下 `llama-server` 与开源 GGUF 模型） |
-| **`配置AI.bat`** / **`setup_ai.sh`** / **`配置AI_Mac.command`** | Win / Mac / Linux | 可选：配置外置在线 AI（Antigravity / Codex / DeepSeek）密钥与路由 |
-| **`下载本机模型.bat`** / **`download_models.sh`** | Win / Mac / Linux | 单独下载或断点续传本地 GGUF 模型（4B + 0.6B Embedding） |
-| **`重建RAG向量库.bat`** | Windows | 当你修改或新增 `books/` 下的文档后，重新生成本地向量索引 |
+> 进阶与备用脚本已全部收拢在 `scripts/` 目录：`setup_ai.{bat,sh}`（配置在线 AI）、`download_models.{bat,sh}`（单独下模型）、`rebuild_rag.bat`（重建向量索引）、`start_mac.command`（macOS Finder 双击启动）。
 
 浏览器会自动打开本地 Web 界面（默认 `http://127.0.0.1:17640/`）。
 
@@ -84,18 +74,18 @@ cd UCAS-Gpu-Arch-Kb-2026
 ## 仓库目录结构
 
 ```text
-├── setup_env.py                  # 跨平台一键环境配置脚本（依赖 + llama-server + 模型下载）
-├── 一键配置环境_Windows.bat        # Windows 一键配置入口
-├── setup_env_mac_linux.sh        # macOS / Linux 一键配置入口
+├── setup.bat / setup.sh          # 一键环境配置（依赖 + llama-server + 开源模型下载）
+├── start.bat / start.sh          # 一键启动知识库（支持 --cpu / --no-audit）
 ├── requirements.txt              # Python 依赖（仅需 numpy）
+├── scripts/                      # 进阶与备用脚本（在线 AI 配置、纯 CPU、重打索引、macOS .command）
+├── docs/                         # 课程覆盖表、历史回归记录与备用静态检索页
 ├── src/                          # 核心源码（混合 RAG、流程验算器、两阶段多选复核、Web 服务）
 ├── app/                          # 前端 Web UI 与本地 KaTeX 静态资源
 ├── books/                        # 自编开源 Markdown 笔记（Ascend C 模板 + 核心原子事实推论手册）
 ├── knowledge.sqlite3             # 课程课件与考点数据库
 ├── procedures.sqlite3            # 31 个通用解题流程卡片库
 ├── procedure_index.npz           # 解题流程向量索引
-├── rag_index.npz / meta / json   # 7,278 块离线混合 RAG 向量索引与元数据
-└── 启动RAG增强版*.bat / *.sh      # 各平台一键启动脚本
+└── rag_index.npz / meta / json   # 7,278 块离线混合 RAG 向量索引与元数据
 ```
 
 ---
