@@ -9,6 +9,11 @@ instance=''
 app='gpu-local-course'
 version=21
 static={'/settings':('settings.html','text/html'),'/settings.js':('settings.js','text/javascript'),'/settings.css':('settings.css','text/css'),'/':('index.html','text/html'),'/main.js':('main.js','text/javascript'),'/style.css':('style.css','text/css'),'/calc.js':('calc.js','text/javascript'),'/sql-asm.js':('sql-asm.js','text/javascript'),'/katex/katex.min.js':('katex/katex.min.js','text/javascript'),'/katex/katex.min.css':('katex/katex.min.css','text/css')}
+def question_context(q,c,shared='',**kwargs):
+ if shared and hasattr(search,'context_shared'):
+  return search.context_shared(q,shared,c,**kwargs)
+ return search.context(q,c,**kwargs)
+
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
  def send(self,b,mime='application/json',status=200):
@@ -45,7 +50,7 @@ class Handler(BaseHTTPRequestHandler):
    if path=='/api/item':
     v=search.records[d['id']]
     return self.send({**v,'related':[search.clipped(search.records[k]) for k in v.get('links',[])]})
-   if path=='/api/context':return self.send(search.context(d['q'],int(d.get('c',0))))
+   if path=='/api/context':return self.send(question_context(d['q'],int(d.get('c',0)),str(d.get('shared_ctx','')).strip()))
    if path=='/api/tasks' and self.command=='GET':return self.send(answers.snapshot(d.get('id','')))
    if path in ('/api/settings','/api/forget','/api/models','/api/antigravity/test','/api/antigravity/models','/api/codex/test','/api/codex/models'):
     if path=='/api/settings' and self.command=='GET':return self.send(providers.current().public(check_auth=d.get('auth')=='1'))
@@ -74,7 +79,7 @@ class Handler(BaseHTTPRequestHandler):
      force=d.get('force') is True or bool(shared_ctx) or choice_output.explicit_coding(q)
      online_ok=selection.online_ready
      short=not force and style=='brief'
-     ctx=search.context(q,c,brief=short,max_refs=10)
+     ctx=question_context(q,c,shared_ctx,brief=short,max_refs=10)
      if shared_ctx:ctx['shared_ctx']=shared_ctx
      if ctx['rule'] and not force:
       return self.send(dict(direct=ctx['rule']))

@@ -26,12 +26,13 @@ _vecs = None
 _ids = None
 _id_to_pos = None
 _book_records = {}
+_course_rows = None
 _ready = False
 _use_gpu_emb = False
 
 
 def init(use_gpu_emb=False):
-    global _vecs, _ids, _id_to_pos, _book_records, _ready, _use_gpu_emb
+    global _course_rows, _vecs, _ids, _id_to_pos, _book_records, _ready, _use_gpu_emb
     _use_gpu_emb = use_gpu_emb
     if not INDEX_NPZ.is_file() or not INDEX_META.is_file():
         _ready = False
@@ -48,6 +49,10 @@ def init(use_gpu_emb=False):
     for bid, bval in _book_records.items():
         if bid not in search.records:
             search.records[bid] = bval
+    _course_rows = np.asarray([
+        i for i, key in enumerate(_ids)
+        if not ({"cuda_card", "cann_card"} & search.records.get(key, {}).keys())
+    ], dtype=np.intp)
     _ready = True
     return True
 
@@ -85,18 +90,23 @@ def _embed_query(text: str):
         return None
 
 
-def dense_search(q: str, kind="", c=0, top_k=40):
+def dense_search(q: str, kind="", c=0, top_k=40, course_only=False):
     if not _ready or not q.strip():
         return []
     qv = _embed_query(q)
     if qv is None:
         return []
     scores = _vecs @ np.asarray(qv, dtype=np.float32)
+    # Filter before top-k, so templates cannot evict course pages from the shortlist.
+    if course_only:
+        scores = scores[_course_rows]
     # Fast top candidates
     cand_k = min(len(scores), max(top_k * 3, 120))
     idx = np.argpartition(-scores, cand_k - 1)[:cand_k]
     idx = idx[np.argsort(-scores[idx])]
     out = []
+    if course_only:
+        idx = _course_rows[idx]
     for i in idx:
         item_id = _ids[int(i)]
         v = search.records.get(item_id)
@@ -111,16 +121,16 @@ def dense_search(q: str, kind="", c=0, top_k=40):
 _lex_find = search.find
 
 
-def hybrid_find(q: str, kind="", c=0, top_k=40, vec_weight=1.15, rrf_k=40):
+def hybrid_find(q: str, kind="", c=0, top_k=40, vec_weight=1.15, rrf_k=40, course_only=False):
     """Reciprocal Rank Fusion over existing lexical search.find + dense Qwen3 embeddings."""
-    lex_hits = _lex_find(q, kind, c)
+    lex_hits = _lex_find(q, kind, c, course_only)
     if not _ready or not q.strip():
         return lex_hits
     # Preserve exact slide page lookup like "04:17"
     if re.fullmatch(r"(?:第)?(01?|0?[1-9]|10|11|13|14|2023|2025)(?:周)?\s*[:：pP页]\s*(\d{1,3})", q.strip()):
         return lex_hits
 
-    vec_hits = dense_search(q, kind, c, top_k=top_k)
+    vec_hits = dense_search(q, kind, c, top_k=top_k, course_only=course_only)
     if not vec_hits:
         return lex_hits
 
@@ -162,7 +172,8 @@ def _strip_old_letters(text: str) -> str:
     return text.strip()
 
 
-def material_rag(v, q, per_snippet=650):
+def material_rag(v, q, per_snippet=650, course_only=False):
+    counts = search.course_counts if course_only else search.counts
     if v.get("study_note") and (
         v.get("topics")
         or search.parse(q)
@@ -178,7 +189,7 @@ def material_rag(v, q, per_snippet=650):
             keys = set(search.terms(q))
             ix = max(
                 range(0, len(raw), 200),
-                key=lambda i: sum(search.counts.get(x, 0) for x in set(search.terms(raw[i : i + 600])) & keys),
+                key=lambda i: sum(counts.get(x, 0) for x in set(search.terms(raw[i : i + 600])) & keys),
             )
             win = max(420, per_snippet - len(base) - 8)
             return base + " 原文补充：" + raw[max(0, ix - 80) : max(0, ix - 80) + win]
@@ -210,7 +221,7 @@ def material_rag(v, q, per_snippet=650):
         keys = set(search.terms(q))
         ix = max(
             range(0, len(s), 200),
-            key=lambda i: sum(search.counts.get(x, 0) for x in set(search.terms(s[i : i + 500])) & keys),
+            key=lambda i: sum(counts.get(x, 0) for x in set(search.terms(s[i : i + 500])) & keys),
         )
         s = s[max(0, ix - 60) :]
     return s
@@ -234,8 +245,10 @@ def _neighbor_slides(item_id: str):
 
 def context_rag(q: str, c=0, max_refs=12, budget=4800, per_snippet=650, slide_window=True):
     """8K Hybrid RAG context assembly with RRF, per-option retrieval, and P+-1 slide window expansion."""
-    hits = hybrid_find(q, "", c) or hybrid_find(q)
     ch = search.parse(q)
+    # Explicit code questions have already gone through the template route.
+    course_only = bool(ch)
+    hits = hybrid_find(q, "", c, course_only=course_only) or hybrid_find(q, course_only=course_only)
     rule = search.solve(ch, hits)
     is_multi_q = bool(ch and ch["multiple"])
     # Leverage 8K context fully for multi-choice questions (4 options often span multiple slides/tables/book pages)
@@ -285,7 +298,7 @@ def context_rag(q: str, c=0, max_refs=12, budget=4800, per_snippet=650, slide_wi
                 continue
             # Full question q was already searched in hits[:4]; query option text directly when substantive to avoid stem dilution & halve embed cost
             opt_q = o["text"] if (is_multi_q and len(ot_terms) >= 3) else (stem + "\n" + o["text"])
-            extra = hybrid_find(opt_q, "", c, top_k=10)
+            extra = hybrid_find(opt_q, "", c, top_k=10, course_only=course_only)
             added = 0
             for ek in extra[:6]:
                 if search.records[ek]["kind"] != "2025" and ek not in chosen:
@@ -345,7 +358,7 @@ def context_rag(q: str, c=0, max_refs=12, budget=4800, per_snippet=650, slide_wi
             continue
         if is_book and book_count >= max_books:
             continue
-        text = material_rag(v, q, per_snippet=per_snippet)
+        text = material_rag(v, q, per_snippet=per_snippet, course_only=course_only)
         if is_book:
             text = f"【{v['title']}】" + text
         tag = f"[{len(refs)+1}] "
@@ -377,12 +390,12 @@ def context_rag(q: str, c=0, max_refs=12, budget=4800, per_snippet=650, slide_wi
     return dict(spec=spec, brief=False, gemm=gemm, context="\n".join(ctx), sources=refs, rule=rule, directive=directive)
 
 
-def context_for_option_audit(stem: str, opt_text: str, c=0, max_refs=6, budget=3200, per_snippet=1050):
+def context_for_option_audit(stem: str, opt_text: str, c=0, max_refs=6, budget=3200, per_snippet=1050, course_only=True):
     """Dedicated single-option deep Hybrid RAG for Pass-2 reject audit (zero book-cap, no raw[:350] cut)."""
     stem_short = (stem or "").strip()[:180]
     combined = (stem_short + "\n" + opt_text).strip() if stem_short else opt_text
-    hits_opt = hybrid_find(opt_text, "", c, top_k=20)
-    hits_both = hybrid_find(combined, "", c, top_k=15)
+    hits_opt = hybrid_find(opt_text, "", c, top_k=20, course_only=course_only)
+    hits_both = hybrid_find(combined, "", c, top_k=15, course_only=course_only)
     chosen = []
 
     def take(k):
@@ -411,7 +424,7 @@ def context_for_option_audit(stem: str, opt_text: str, c=0, max_refs=6, budget=3
         if rem < 80 or len(refs) >= max_refs:
             break
         v = search.records[k]
-        text = material_rag(v, combined, per_snippet=per_snippet)
+        text = material_rag(v, combined, per_snippet=per_snippet, course_only=course_only)
         if v["kind"] == "参考书":
             text = f"【{v['title']}】" + text
         tag = f"[{len(refs)+1}] "
@@ -430,11 +443,11 @@ def context_for_option_audit(stem: str, opt_text: str, c=0, max_refs=6, budget=3
     return "\n".join(ctx), refs
 
 
-def context_for_option_rag(stem: str, opt_text: str, c=0, max_refs=6, budget=2800, per_snippet=650):
+def context_for_option_rag(stem: str, opt_text: str, c=0, max_refs=6, budget=2800, per_snippet=650, course_only=True):
     """Focused Hybrid RAG context for a single option (used by 4-T/F multi-choice decomposition)."""
     combined = stem + "\n" + opt_text
-    hits_both = hybrid_find(combined, "", c, top_k=25)
-    hits_opt = hybrid_find(opt_text, "", c, top_k=15)
+    hits_both = hybrid_find(combined, "", c, top_k=25, course_only=course_only)
+    hits_opt = hybrid_find(opt_text, "", c, top_k=15, course_only=course_only)
     chosen = []
 
     def take(k):
@@ -476,7 +489,7 @@ def context_for_option_rag(stem: str, opt_text: str, c=0, max_refs=6, budget=280
         old = v["kind"] == "2025"
         if old and old_count >= 1:
             continue
-        text = material_rag(v, combined, per_snippet=per_snippet)
+        text = material_rag(v, combined, per_snippet=per_snippet, course_only=course_only)
         tag = f"[{len(refs)+1}] "
         length = min(per_snippet, rem - len(tag) - 1)
         if len(text) > length:

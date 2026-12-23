@@ -103,7 +103,7 @@ def terms(s):
 def clipped(v):
  return {k:v[k] for k in ('id','kind','title','source','c','p','sec','video','multi','negative','study_note') if k in v}|{'flag':bool(v.get('warn'))}
 def init(path):
- global oldvariants,order,records,meta,counts,index,full,items,quiz,exact,limit,page_topics
+ global code_items,course_counts,oldvariants,order,records,meta,counts,index,full,items,quiz,exact,limit,page_topics
  with sqlite3.connect(path) as conn:
   meta=json.loads(conn.execute('select data from meta').fetchone()[0]);records={}
   for id,k,c,t,b,s,info in conn.execute('select * from items'):
@@ -121,6 +121,12 @@ def init(path):
   if v['kind']=='考点':
    quiz.append(v);exact[canon(v['q'])]=v
  counts={x:math.log(1+limit/(1+len(y))) for x,y in index.items()}
+ # Keep course-only IDF independent of how many code templates are installed.
+ code_items={i for i,v in enumerate(items) if 'cuda_card' in v or 'cann_card' in v}
+ course_counts={}
+ for term,postings in index.items():
+  df=sum(i not in code_items for i,_ in postings)
+  if df:course_counts[term]=math.log(1+(limit-len(code_items))/(1+df))
  order={v['id']:i for i,v in enumerate(items)}
  page_topics=sorted((v['topic_order'],v['id'],v['topics']) for v in items if v.get('topics'))
  find.cache_clear()
@@ -191,14 +197,15 @@ def topic_groups(stem):
   else:add('c6-19','c6-18','c6-25')
  return out
 @functools.lru_cache(220)
-def find(q,kind='',c=0):
+def find(q,kind='',c=0,course_only=False):
+ weights_by_term=course_counts if course_only else counts
  q=q.strip()
  p=re.fullmatch(r'(?:第)?(01?|0?[1-9]|10|11|13|14|2023|2025)(?:周)?\s*[:：pP页]\s*(\d{1,3})',q)
  if p:
   n=int(p[1]);n={10:9,11:10,13:11,14:11,2023:12,2025:13}.get(n,n)
   k='p%d-%d'%(n,int(p[2]));return [k] if k in records else []
  if not q:
-  out=[v for v in items if allowed(v,kind,c)]
+  out=[v for i,v in enumerate(items) if (not course_only or i not in code_items) and allowed(v,kind,c)]
   if not c:
    popular=['c6-19','c6-20','c6-22','c2-4','c1-22','c3-5','c4-2','c1-41','c2-16','c3-20','c6-6','c5-36']
    out.sort(key=lambda v:popular.index(v['id']) if v['id'] in popular else (30 if v['kind']=='考点' else 40))
@@ -207,12 +214,12 @@ def find(q,kind='',c=0):
  t=canon(stem);a=set(terms(stem));opts=set(terms(q))-a;related=alias(q)-a-opts
  weights={**dict.fromkeys(related,.27),**dict.fromkeys(opts,.54),**dict.fromkeys(a,1)}
  scores=collections.defaultdict(float)
- for x,wt in sorted(weights.items(),key=lambda kv:(-counts.get(kv[0],0)*kv[1],kv[0]))[:110]:
-  if x not in index:continue
-  w=wt*counts[x]
+ for x,wt in sorted(weights.items(),key=lambda kv:(-weights_by_term.get(kv[0],0)*kv[1],kv[0]))[:110]:
+  if x not in weights_by_term:continue
+  w=wt*weights_by_term[x]
   for i,b in index[x]:scores[i]+=b*w
  for i,v in enumerate(items):
-  if not allowed(v,kind,c):scores.pop(i,None);continue
+  if (course_only and i in code_items) or not allowed(v,kind,c):scores.pop(i,None);continue
   title,body,extra=full[v['id']]
   boost=(34 if t in title else 25 if t in body else 17 if t in extra else 0) if t else 0
   if not boost and i not in scores:continue

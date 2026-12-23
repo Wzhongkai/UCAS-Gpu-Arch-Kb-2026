@@ -27,6 +27,8 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import choice_output
+import cann_reason
+import cuda_cards
 import engine
 import gemm_tool
 import procedure_rag
@@ -354,11 +356,28 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
             d["route"] = "fallback" if online_failed else "offline"
             if notify:
                 notify(dict(route=d["route"]))
+            # Only a unique compatible numeric option may bypass generation.
+            cann_case = "【CANN 解题模板】" in context
+            cuda_case = "【CUDA 代码阅读】" in context
+            if cuda_case and PROC_MODE == "auto" and choice and not verified:
+                facts, numeric = cuda_cards.analyze(q, shared_ctx)
+                if numeric:
+                    answer = "【CUDA 代码验算】\n" + "\n".join(facts) + "\n最终答案 " + numeric
+                    if notify:
+                        notify(dict(partial=answer))
+                    return answer
+            if cann_case and PROC_MODE == "auto" and choice and not verified:
+                facts, numeric = cann_reason.analyze(q, shared_ctx)
+                if numeric:
+                    answer = "【Ascend C 代码验算】\n" + "\n".join(facts) + "\n最终答案 " + numeric
+                    if notify:
+                        notify(dict(partial=answer))
+                    return answer
             engine.start()
 
             # ---- Procedure Retrieval + Constrained Tagging + Deterministic Verification Layer ----
             proc_evidence = ""
-            if PROC_MODE in ("auto", "shadow") and not verified:
+            if PROC_MODE in ("auto", "shadow") and not verified and not ((cann_case or cuda_case) and choice):
                 diag = procedure_solver.solve_with_procedures(
                     q,
                     ROOT,
@@ -399,7 +418,7 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                 direction = "本题反向设问，选出错误或不符合要求的选项。" if spec.negative else "选出所有符合题意的正确选项。"
                 top_rule = (
                     "优先级铁律：当前小题的提问对象、指定参数与假设性改动（如“若改为…/若删掉…”）为最高依据 > 【公共代码/背景材料】中的真实实现 > 外部概念参考（仅补充 API 语义，绝不覆盖小题与代码）。"
-                    if shared_ctx
+                    if shared_ctx or cann_case or cuda_case
                     else "最高原则：若资料原文已直接支持或与选项表述语义一致，必须判 => 正确，严禁推翻资料原文去钻牛角尖！"
                 )
                 main_prompt = (
@@ -423,6 +442,10 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                 main_prompt += " 请按小问顺序紧凑作答，直接给出关键推导、数值结论、完整可运行代码与 Host 调用，不要写重复小结或多余装饰标题，确保全部小问完整输出。"
             if shared_ctx:
                 main_prompt += " 优先级：当前小题的提问对象、指定块/线程号与假设改动 > 【公共代码/背景材料】中的真实代码 > 外部概念参考（仅补充 API 语义）。答题时先锁定当前小题到底在问什么（整块还是单线程、哪个块/下标、有无假设改动），再回看代码逐行列出边界与关键算式，最后选字母。"
+            if cann_case:
+                main_prompt += " 仅核对当前小题要求。若代码绑定视图已含块偏移，则把重复加偏移的主张判为错误。理由与判断必须同向。仅在题目要求编写完整代码时提供整段代码。"
+            if cuda_case:
+                main_prompt += " 首先读当前提问对象。整数式 (n+B-1)/B 的除法截断一次。循环轮数、单线程次数、块内总次数和整个网格总次数分别核算。修改选项单独重置代码并核对，判定必须和理由同向。只在题目明确要求时输出完整程序。"
             prompt = main_prompt + gemm_tool.message(tool) + (calc_tool.message(calc_on, q) if calc_on else "")
 
             def build_txt(mat, cur_prompt):
@@ -545,7 +568,10 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                                     max_refs=6,
                                     budget=3200,
                                     per_snippet=1050,
+                                    course_only=not (cann_case or cuda_case),
                                 )
+                                if cann_case or cuda_case:
+                                    opt_ctx = cur_ctx + "\n" + opt_ctx[:450]
                                 if not opt_ctx and not shared_ctx:
                                     continue
                                 r1_txt = reasons.get(let, "")
@@ -644,7 +670,27 @@ def patch_search_rag():
             flush=True,
         )
 
-    def context_with_rag(q, c=0, brief=False, max_refs=12):
+    def context_shared(q, shared, c=0, brief=False, max_refs=12):
+        return context_with_rag(q, c, brief, max_refs, shared)
+
+    def context_with_rag(q, c=0, brief=False, max_refs=12, shared=""):
+        # API names and examples inside distractors do not make a conceptual MCQ a code exercise.
+        parsed = search.parse(q)
+        use_cards = bool(shared or not parsed or re.search(
+            r"```|<<<[^>\n]+>>>|(?:__global__|__aicore__)\s+\w+|[{}][^{}]*;|;[^;]*;|"
+            r"(?:代码|程序|核函数)(?:如下|片段|运行后|执行后)|根据(?:下列|以下|这段)代码",
+            parsed["stem"],
+        ))
+        if use_cards and c in (0, 15) and cann_reason.enabled(q, shared):
+            hint = cann_reason.query_hint(q, shared)
+            selected = cann_reason.related(q, shared, rag.hybrid_find(hint, "", c), c)
+            if selected:
+                return selected
+        if use_cards and cuda_cards.enabled(q, shared):
+            hint = cuda_cards.hint(q, shared)
+            selected = cuda_cards.related(q, shared, rag.hybrid_find(hint, "", c), c)
+            if selected:
+                return selected
         # For open-ended multi-subquestion CANN coding questions (e.g. Q126), also pull CANN sub-question chunks
         res = rag.context_rag(q, c=c, max_refs=12, budget=4800, per_snippet=650, slide_window=True)
         # Only boost Ascend C coding templates on open-ended coding/fill-in-blank questions (never clobber textbook choice RAG!)
@@ -687,10 +733,12 @@ def patch_search_rag():
     search.parse = parse_protected
     search.init = init_with_rag
     search.context = context_with_rag
+    search.context_shared = context_shared
     search.find = find_with_rag
 
 
 def main():
+    server.version = 25  # Do not reuse a pre-card process with in-memory records.
     exe_path, backend, vk_dev, vram_mib = detect_gpu_runtime()
     patch_search_rag()
     patch_engine_8k_gpu(exe_path, vk_dev, backend=backend, vram_mib=vram_mib)
