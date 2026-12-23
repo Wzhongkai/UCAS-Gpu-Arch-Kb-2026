@@ -500,7 +500,7 @@ def _eval_smem_bank(stem: str, num_banks: int):
         r"\w+\s*\[\s*(?:(?:lane|threadidx\.x|tid|tx|t|i)\s*[*×]\s*(\d+)|(\d+)\s*[*×]\s*(?:lane|threadidx\.x|tid|tx|t|i))(?:\s*\+\s*(\d+))?\s*\]",
         lo,
     )
-    if m_1d and num_banks == 32 and re.search(r"float|int|uint32_t|int32_t|4\s*字节", lo) and not re.search(r"double|fp64|8\s*字节|half|fp16|2\s*字节", lo):
+    if m_1d and num_banks == 32 and re.search(r"float|int|uint32_t|int32_t|(?<!\d)4\s*字节", lo) and not re.search(r"double|fp64|(?<!\d)8\s*字节|half|fp16|(?<!\d)2\s*字节", lo):
         stride = int(m_1d.group(1) or m_1d.group(2))
         off = int(m_1d.group(3) or 0)
         ensure(stride > 0, "步长须为正")
@@ -1119,13 +1119,17 @@ def build_multichoice_evidence(q: str) -> str:
 
     # Pattern 1g: Warp partial-lane or offset-stride 32B sector / 128B cache-line enumerator
     m_lane_rng = re.search(r"lane\s*(\d+)\s*(?:至|到|-|–|~)\s*(\d+)|线程\s*t\s*取\s*(\d+)\s*(?:至|到|-|–|~)\s*(\d+)", stem_lo)
-    m_arr_idx = re.search(r"\b[a-z]\s*\[\s*(?:(\d+)\s*\*\s*t|t\s*\+\s*(\d+)|(\d+)\s*\*\s*t\s*\+\s*(\d+))\s*\]", stem_lo)
-    if m_arr_idx and re.search(r"warp|扇区|段|缓存行|对齐", stem_lo):
+    _idx_v = r"(?:threadidx\.x|tid|lane|tx|t|i)"
+    m_arr_idx = re.search(
+        rf"\b\w+\s*\[\s*(?:(\d+)\s*[*×]\s*{_idx_v}(?:\s*\+\s*(\d+))?|{_idx_v}\s*[*×]\s*(\d+)(?:\s*\+\s*(\d+))?|{_idx_v}\s*\+\s*(\d+)|{_idx_v})\s*\]",
+        stem_lo,
+    )
+    if m_arr_idx and re.search(r"warp|扇区|sector|段|缓存行|对齐", stem_lo) and "bank" not in stem_lo:
         l0 = int(m_lane_rng.group(1) or m_lane_rng.group(3)) if m_lane_rng else 0
         l1 = int(m_lane_rng.group(2) or m_lane_rng.group(4)) if m_lane_rng else 31
         step = int(m_arr_idx.group(1) or m_arr_idx.group(3) or 1)
-        off_elem = int(m_arr_idx.group(2) or m_arr_idx.group(4) or 0)
-        eb = 8 if "double" in stem_lo else (2 if re.search(r"\bhalf\b|fp16", stem_lo) else 4)
+        off_elem = int(m_arr_idx.group(2) or m_arr_idx.group(4) or m_arr_idx.group(5) or 0)
+        eb = 8 if re.search(r"double|fp64|(?<!\d)8\s*字节", stem_lo) else (2 if re.search(r"\bhalf\b|fp16|(?<!\d)2\s*字节", stem_lo) else 4)
         if 0 <= l0 <= l1 <= 31 and step > 0:
             addrs = [((step * t + off_elem) * eb) for t in range(l0, l1 + 1)]
             sec32 = sorted({(a + j) // 32 for a in addrs for j in range(eb)})
@@ -1158,7 +1162,7 @@ def build_multichoice_evidence(q: str) -> str:
                 f"32-Bank 共享内存二维数组行访问精确核算（{arr_n}[{r2d}][{c2d}]，4字节/元素）："
                 f"线程 t 访问 {arr_n}[{row_i}][t]，字偏移步长 = 1，bank 号 = ({row_i}×{c2d}+t) % 32，32 个线程落入 32 个不同 bank，无冲突（0 路）！"
             )
-    elif "bank" in stem_lo and re.search(r"float|int|uint32_t|int32_t|4\s*字节", stem_lo) and not re.search(r"double|fp64|8\s*字节|half|fp16|2\s*字节", stem_lo):
+    elif "bank" in stem_lo and re.search(r"float|int|uint32_t|int32_t|(?<!\d)4\s*字节", stem_lo) and not re.search(r"double|fp64|(?<!\d)8\s*字节|half|fp16|(?<!\d)2\s*字节", stem_lo):
         m_1ds = re.search(
             r"(\w+)\s*\[\s*(?:(?:lane|threadidx\.x|tid|tx|t|i)\s*[*×]\s*(\d+)|(\d+)\s*[*×]\s*(?:lane|threadidx\.x|tid|tx|t|i))(?:\s*\+\s*(\d+))?\s*\]",
             stem_lo,
@@ -1438,35 +1442,58 @@ def build_multichoice_evidence(q: str) -> str:
                 f"带宽耗时单位换算：1 GB/s = 1000 MB/s（1 MB/ms），故传输 {sz_v:g} {sz_u.upper()} 数据在 {gbs_v:g} GB/s 带宽下的理论最短时间 = {mb_v:g} / {gbs_v:g} = {t_ms:.4g} ms（{t_ms/1000:.4g} s）。"
             )
 
-    # Pattern 3: General SM resource limits + single-condition delta (supports KiB & KB, WITH or WITHOUT registers!)
-    if re.search(r"共享内存|shared", lo) and re.search(r"sm|驻留|占用率|块", lo):
-        m_tlim = re.search(r"(?:允许|最多|上限为?)\s*(\d+)\s*个?线程", stem)
-        m_warps = re.search(r"(?:最多|上限为?)\s*(\d+)\s*个?\s*warp", stem, re.I)
-        m_blim = re.search(r"(?:允许|最多|上限为?|每\s*SM[^0-9]{0,12})\s*(\d+)\s*个?(?:线程)?块", stem, re.I)
-        m_regs_sm = re.search(r"(\d{4,6})\s*个?\s*(?:32\s*位\s*)?寄存器", stem)
-        m_smem_sm = re.search(r"(?:(\d+)\s*ki?b\s*(?:的)?共享内存|共享内存(?:容量)?(?:为|是|共|上限)?\s*(\d+)\s*ki?b)", stem_lo)
-        m_tpb = re.search(r"每(?:个)?(?:线程)?块(?:含|有|为)?\s*(\d+)\s*个?线程", stem)
-        m_bw = re.search(r"每(?:个)?(?:线程)?块(?:含|有|为)?\s*(\d+)\s*个?\s*warp", stem, re.I)
-        m_rpt = re.search(r"每(?:个)?线程(?:需|用|占用|使用)?\s*(\d+)\s*个?(?:32\s*位)?寄存器", stem)
+    # Pattern 3: General SM resource limits + single-condition delta (supports KiB & KB, 块 & block, WITH or WITHOUT registers!)
+    if re.search(r"共享内存|shared", lo) and re.search(r"sm|驻留|占用率|块|block", lo):
+        m_tlim = re.search(r"(?:允许|最多(?:支持)?|上限(?:为|是)?)\s*(\d+)\s*个?线程", stem)
+        m_warps = re.search(r"(?:最多(?:支持)?|上限(?:为|是)?|[、,，\s])\s*(\d+)\s*个?\s*warp", stem, re.I)
+        m_blim = re.search(r"(?:允许|最多(?:支持)?|上限(?:为|是)?|[、,，]\s*)\s*(\d+)\s*个?\s*(?:线程块|块|block)", stem, re.I)
+        m_regs_sm = re.search(r"(?:(\d{4,6})\s*个?\s*(?:32\s*位\s*)?寄存器|寄存器(?:总数|数量|容量)?(?:为|是|=)?\s*(\d{4,6}))", stem)
+        m_tpb = re.search(r"每(?:个)?\s*(?:线程块|块|block)\s*(?:含|有|为|共)?\s*(\d+)\s*个?线程", stem, re.I)
+        m_bw = re.search(r"每(?:个)?\s*(?:线程块|块|block)\s*(?:含|有|为|共)?\s*(\d+)\s*个?\s*warp", stem, re.I)
+        m_rpt = re.search(r"每(?:个)?\s*线程\s*(?:需|用|占用|使用)?\s*(\d+)\s*个?(?:32\s*位)?寄存器", stem)
         m_spb_chg = re.search(r"原用\s*(\d+)\s*ki?b[^0-9]{0,8}改为\s*(\d+)\s*ki?b", stem_lo)
-        m_spb = re.search(r"每(?:个)?(?:线程)?块(?:用|占用|需|需要|消耗|使用)?\s*(\d+)\s*ki?b\s*(?:的)?共享内存", stem_lo)
+        m_spb = re.search(r"每(?:个)?\s*(?:线程块|块|block)\s*(?:用|占用|需|需要|消耗|使用)?\s*(\d+)\s*ki?b\s*(?:的)?共享内存", stem_lo)
         if not m_spb:
-            m_spb = re.search(r"每(?:个)?(?:线程)?块(?:的)?共享内存(?:为|占用|需|用)?\s*(\d+)\s*ki?b", stem_lo)
+            m_spb = re.search(r"每(?:个)?\s*(?:线程块|块|block)\s*(?:的)?共享内存(?:为|占用|需|用|使用)?\s*(\d+)\s*ki?b", stem_lo)
+        # Find SM shared memory capacity excluding the per-block span so sentence order never confuses SM vs block!
+        m_smem_sm = None
+        for cand_sm in re.finditer(r"(?:(\d+)\s*ki?b\s*(?:的)?共享内存|共享内存(?:容量|大小|总数)?(?:为|是|共|上限)?\s*(\d+)\s*ki?b)", stem_lo):
+            if m_spb and not (cand_sm.end() <= m_spb.start() or cand_sm.start() >= m_spb.end()):
+                continue
+            if m_spb_chg and not (cand_sm.end() <= m_spb_chg.start() or cand_sm.start() >= m_spb_chg.end()):
+                continue
+            m_smem_sm = cand_sm
+            break
         if m_smem_sm and (m_tpb or m_bw) and (m_spb or m_spb_chg):
             ssm = int(m_smem_sm.group(1) or m_smem_sm.group(2))
             tpb = int(m_tpb.group(1)) if m_tpb else int(m_bw.group(1)) * 32
-            bw = tpb // 32
-            mw = int(m_warps.group(1)) if m_warps else (int(m_tlim.group(1)) // 32 if m_tlim else 64)
+            bw = (tpb + 31) // 32
+            t_lim_v = int(m_tlim.group(1)) if m_tlim else 0
+            w_lim_v = int(m_warps.group(1)) if m_warps else 0
+            mw_by_t = t_lim_v // 32 if t_lim_v else 0
+            if w_lim_v and mw_by_t:
+                mw = min(w_lim_v, mw_by_t)
+            else:
+                mw = w_lim_v or mw_by_t or 64
             blim = int(m_blim.group(1)) if m_blim else 999
-            b_w = min(blim, mw // bw)
+            b_t = (t_lim_v // tpb) if t_lim_v else 999
+            b_wl = (w_lim_v // bw) if w_lim_v else 999
+            b_w = min(blim, b_t, b_wl) if (t_lim_v or w_lim_v) else min(blim, mw // bw)
+            mismatch_note = (
+                f"（注意：题面给出线程上限 {t_lim_v} 对应 {mw_by_t} warp，与题面所写 {w_lim_v} warp 数值不一致；按最严格木桶取 warp 上限 {b_wl} 块、线程上限 {b_t} 块）"
+                if (w_lim_v and mw_by_t and w_lim_v != mw_by_t)
+                else ""
+            )
             if m_regs_sm and m_rpt and m_spb:
-                rsm, rpt, spb = int(m_regs_sm.group(1)), int(m_rpt.group(1)), int(m_spb.group(1))
+                rsm = int(m_regs_sm.group(1) or m_regs_sm.group(2))
+                rpt, spb = int(m_rpt.group(1)), int(m_spb.group(1))
                 b_r = rsm // (tpb * rpt)
                 b_s = ssm // spb
                 base_b = min(b_w, b_r, b_s)
                 lines = [
-                    f"原始场景核算（每块 {bw} warp={tpb} 线程，每块寄存器 {tpb}×{rpt}={tpb*rpt}，每块共享 {spb} KiB）："
-                    f"warp/块限 {b_w} 块、寄存器限 {b_r} 块、共享内存限 {b_s} 块 → 最大驻留 {base_b} 块（占用率 {base_b*bw}/{mw}={base_b*bw/mw*100:.1f}%）。"
+                    f"SM 资源驻留精确核算（每块 {tpb} 线程={bw} warp，每块寄存器 {tpb}×{rpt}={tpb*rpt}，每块共享 {spb} KB）："
+                    f"线程/warp/块上限={b_w} 块（块限 {blim}、线程限 {b_t if t_lim_v else '未限'}、warp限 {b_wl if w_lim_v else '未限'}）、"
+                    f"寄存器限 floor({rsm}/{tpb*rpt})={b_r} 块、共享内存限 floor({ssm}/{spb})={b_s} 块 → 取最小最大驻留 {base_b} 块（占用率 {base_b*bw}/{mw}={base_b*bw/mw*100:.1f}%）。{mismatch_note}"
                 ]
                 for o in ch["options"]:
                     ot = protect_math_text(o["text"])
