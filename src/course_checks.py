@@ -388,33 +388,54 @@ def simt_paths(s, q, opts):
     import operator
     cmp = {"<":operator.lt, "<=":operator.le, "==":operator.eq,
            ">":operator.gt, ">=":operator.ge, "!=":operator.ne}
+    width = (re.search(r"warp(?: size| 大小)?.{0,36}?(?:increases to|增至|变为|改为|扩大到)\s*(\d{1,2})(?!\d)", q)
+             or re.search(r"warp\s*(?:size|大小)\s*(?:of|is|=|为|是|:)\s*(\d{1,2})\b", s))
+
+    # Keep PC labels independent of whether the opening brace precedes the comment.
+    s = re.sub(r"//\s*(?:程序计数器\s*)?(?:pc\s*[:=]?\s*)?([a-z])\b", r"// pc = \1", s)
+    s = re.sub(r"(\)|\belse)\s*\{\s*(// pc = \w+)", r"\1 \2 {", s)
     var = re.search(r"int\s+(\w+)\s*=\s*threadidx\.x\s*;", s)
-    width = re.search(r"warp size .*?increases to (\d{1,2})\b", q) or re.search(r"warp size of (\d{1,2})\b", s)
     if not var or not width or not 0 < int(width[1]) <= 64 or "blockidx" in s:
         return
     if re.search(r"partial warp|last warp|second warp|inactive|else\s+if|warp\s+[1-9]", s):
         return
     constants = dict(re.findall(r"int\s+(\w+)\s*=\s*(\d{1,6})\s*;", s))
-    conditional = rf"\bif\s*\(\s*{var[1]}\s*(<=|>=|==|!=|<|>)\s*(\w+)\s*\)"
-    label = r"//\s*pc\s*=\s*(\w+)"
+    for name in constants:
+        override = re.search(rf"(?<![a-z0-9_]){re.escape(name)}\s*=\s*(\d{{1,6}})\b", q)
+        if override:
+            constants[name] = override[1]
+    conditional = rf"\bif\s*\(\s*{var[1]}\s*(?:%\s*(?P<mod>\d{{1,6}})\s*)?(?P<op><=|>=|==|!=|<|>)\s*(?P<limit>\w+)\s*\)"
+    label = r"//\s*pc\s*=\s*(?P<pc>\w+)"
     event = re.compile(conditional + r"|\belse(?=\s*(?://\s*pc\s*=\s*\w+\s*)?\{)|" + label + r"|[{}]")
     code = s[var.end():]
+    # A stem may quote one of the guards. Do not parse that quote as another branch.
+    stop = re.search(r"__syncthreads\s*\(\s*\)\s*;\s*(?:// pc = \w+\s*)?\}", code)
+    if stop:
+        code = code[:stop.end()]
+    if re.search(r"instruction \w+ \(the (?:if|else) block\)", q):
+        return
+    if re.search(rf"\b{var[1]}\s*(?:\+\+|--|[-+*/%]?=(?!=))", code):
+        return
     tokens = list(event.finditer(code))
     branches = len(re.findall(r"\bif\s*\(", code))
-    if not branches or sum(bool(m[1]) for m in tokens) != branches:
+    if not branches or sum(bool(m["op"]) for m in tokens) != branches:
         return
     live = set(range(int(width[1])))
     masks, stack, joins = {}, [], set()
     awaiting = closed = None
     split = 0
+    levels, join_of = {}, {}
     for m in tokens:
-        if m[1]:
+        if m["op"]:
             if awaiting is not None:
                 return
-            limit = constants.get(m[2], m[2])
+            limit = constants.get(m["limit"], m["limit"])
             if not re.fullmatch(r"\d{1,6}", limit):
                 return
-            yes = {lane for lane in live if cmp[m[1]](lane, int(limit))}
+            modulus = int(m["mod"] or width[1])
+            if not modulus:
+                return
+            yes = {lane for lane in live if cmp[m["op"]](lane % modulus, int(limit))}
             no = live - yes
             split += int(bool(yes and no))
             awaiting = (live, yes, no)
@@ -436,19 +457,47 @@ def simt_paths(s, q, opts):
                 break
             closed = stack.pop()
             live = closed[0]
-        elif m[3]:
-            if m[3] in masks:
+        elif m["pc"]:
+            pc = m["pc"]
+            if pc in masks:
                 return
-            masks[m[3]] = live
+            masks[pc] = live
+            if awaiting is not None:
+                levels.setdefault(len(stack), []).append(pc)
             if closed and closed[2] is None:
-                joins.add(m[3])
+                joins.add(pc)
+                for branch in levels.pop(len(stack), []):
+                    join_of[branch] = pc
     if stack or awaiting is not None:
         return
-    if re.search(r"how many (?:instructions|branches).*divergence", q):
+    if re.search(r"how many (?:instructions|branches).*divergence|分支发散.*(?:多少|数量|几条)", q):
         return numeric(opts, split, f"逐层在当前活跃线程中计算谓词。真假两侧都有线程的分支指令共 {split} 条。")
-    mask = re.search(r"active mask for instruction (\w+)", q)
+    if re.search(r"收敛点|汇合点|post[- ]dominator", q) and len(joins) == branches:
+        proof = "各对分支的首次汇合位置为 " + "，".join(f"{k.upper()}→{v.upper()}" for k,v in join_of.items()) + "。"
+        if all(re.fullmatch(r"pc\s*=\s*\w+\s*是.{0,12}(?:收敛点|汇合点)", o) for _,o in opts):
+            unique = list(dict.fromkeys(join_of.values()))
+            if len(unique) == 3 and any(re.search("最内层|中间层|全局|最外层", o) for _, o in opts):
+                def agrees(o):
+                    part = re.fullmatch(r"pc\s*=\s*(\w+)\s*是(最内层|中间层|全局|最外层)的?(?:收敛点|汇合点)", o)
+                    if part:
+                        return part[1] == unique[{"最内层":0,"中间层":1,"全局":2,"最外层":2}[part[2]]]
+                if all(agrees(o) is not None for _,o in opts):
+                    return bind(opts, agrees, proof, multi=True)
+        named = re.findall(r"(?:pc\s*=?\s*|instruction\s+|和\s*)([a-z])\b", q)
+        if named and all(i in join_of for i in named):
+            targets = {join_of[i] for i in named}
+            if len(targets) == 1:
+                return bind(opts, lambda o: re.sub(r"^pc\s*=?\s*", "", o) in targets, proof)
+    mask = (re.search(r"active mask for instruction (\w+)", q)
+            or re.search(r"pc\s*=?\s*([a-z])(?=时|处|的|\s|[,?])", q))
     if mask and mask[1] in masks:
         active = masks[mask[1]]
+        if "threadidx.x" in q and "活跃" in q and "掩码" not in q:
+            if len(active)==1:
+                return numeric(opts, next(iter(active)), f"逐层过滤分支后，{mask[1].upper()} 处仅有线程 {next(iter(active))} 活跃。")
+            return
+        if not re.search(r"active mask|掩码|mask", q):
+            return
         indices = list(range(int(width[1])))
         if re.search(r"(?:lane|thread)\s*0 (?:on the |is )?right|最低位", s):
             indices.reverse()
@@ -468,15 +517,21 @@ def execution(s, q, opts, multi):
             return bind(opts, lambda o: True,
                         "每 SM 取线程束、线程、块、寄存器、共享内存所允许的最小驻留块数。寄存器或共享内存不足和线程或块数达上限，均能使新增块无法驻留。", True)
     threads = re.search(r"each thread needs (\d{1,6}) (\d{1,4})-byte data in shared memory", s)
+    single = re.search(r"each thread needs (\d{1,4})-byte data in registers and shared memory respectively", s)
     extra = re.search(r"each block needs (\d{1,6}) (\d{1,4})- *byte elements in shared memory", s)
     capacity = re.search(r"(\d{1,6}) *kb share(?:d)? memory per simt core", s)
     cap = re.search(r"maximum number of threads is (\d{1,6})", s)
-    if (threads and extra and capacity and cap and multi and "possible block sizes" in q
+    if ((threads or single) and extra and capacity and cap and multi and "possible block sizes" in q
             and "memory" in q and all(re.fullmatch(r"\d{1,5}", o) for _, o in opts)
             and not re.search(r"registers per thread|threads per block is|at least \d+ blocks", s)):
-        unit, fixed = int(threads[1])*int(threads[2]), int(extra[1])*int(extra[2])
+        unit = int(threads[1])*int(threads[2]) if threads else int(single[1])
+        fixed = int(extra[1])*int(extra[2])
+        if not unit:
+            return
+        reg_cap = re.search(r"total number of (\d{1,4})-byte registers is (\d{1,10})", s)
+        reg_limit = (int(reg_cap[1])*int(reg_cap[2]))//unit if single and reg_cap else 1024
         limit = int(capacity[1])*1024
-        return bind(opts, lambda o: 0 < int(o) <= min(1024,int(cap[1])) and unit*int(o)+fixed <= limit,
+        return bind(opts, lambda o: 0 < int(o) <= min(1024,reg_limit,int(cap[1])) and unit*int(o)+fixed <= limit,
                     f"仅按题给线程与共享内存约束检查单块可行性，{unit}×T+{fixed} ≤ {limit} 字节。每核最大块数是上限，无需每个候选都同时驻留到上限。", True)
     if "simd" in s and "each thread executes a single iteration" in s:
         lanes = re.search(r"a warp .*?consists of (\d{1,4}) threads", s)
@@ -498,7 +553,7 @@ def execution(s, q, opts, multi):
             if ("minimum" in q and "6 instructions" in s and body and len(set(body.groups())) == 3):
                 return numeric(opts, Fraction(2*n + 4*warps, 6*w*warps),
                                proof+"每个有效线程都执行前两条。每个 warp 至少让一个线程走到最深分支，即可发射其余四条且只占一个 lane。")
-    if "simt stack" in s and "if" in s and not re.search(r"\b(?:return|break|continue|goto)\b|\b(?:switch|for|while)\s*\(", s):
+    if ("simt stack" in s or ("warp" in s and "threadidx.x" in s and "//" in s)) and "if" in s and not re.search(r"\b(?:return|break|continue|goto)\b|\b(?:switch|for|while)\s*\(", s):
         return simt_paths(s, q, opts)
 
 
@@ -538,11 +593,29 @@ def compare_cl(q, opts, negative, multi):
         return "\n".join(facts), "".join(hits)
 
 
+def separate_material(stem):
+    """Also accept material pasted above a labelled question in the same box."""
+    if "\n" in stem and len(stem) <= 20000:
+        lines = stem.strip().splitlines()
+        markers = [i for i, line in enumerate(lines) if re.match(
+            r"^\s*(?:[（(](?:单选|多选|单项选择|多项选择)[)）]|(?:问题|提问|question)\s*[:：])", line, re.I)]
+        if len(markers) == 1 and markers[0] > 0:
+            block = "\n".join(lines[:markers[0]])
+            ask = "\n".join(lines[markers[0]:])
+            if (len(block) >= 16 and len(ask.strip()) > 5 and
+                    not re.search(r"[?？]|(?:^|\n)\s*(?:[A-H][.、]|\([A-H]\))\s", block)):
+                return block, ask
+    return "", stem
+
+
 def solve(parsed, shared=""):
     if not parsed or not parsed.get("options"):
         return
-    q = norm(parsed["stem"])
-    s = norm((shared or "") + "\n" + parsed["stem"])
+    stem = parsed["stem"]
+    if not shared:
+        shared, stem = separate_material(stem)
+    q = norm(stem)
+    s = norm((shared or "") + "\n" + stem)
     opts = [(o["letter"], norm(o["text"])) for o in parsed["options"]]
     multi = parsed["multiple"]
     if any(len(o) > 1024 for _, o in opts) or len(s) > 20000:
@@ -551,8 +624,11 @@ def solve(parsed, shared=""):
     focus = re.split(r"[,?。.]\s+", q.rstrip("?"))[-1]
     if not result and not parsed["selectFalse"] and not re.search(r"\b(?:except|excluding|not)\b|不考虑|错误的是", focus):
         if not multi:
-            result = matrix(s, opts, (shared or "") + parsed["stem"]) or grid(s, q, opts) or dim3(s, opts) or convolution(s, q, opts) or address_claims(s, q, opts)
+            result = matrix(s, opts, (shared or "") + stem) or grid(s, q, opts) or dim3(s, opts) or convolution(s, q, opts) or address_claims(s, q, opts)
         result = result or memory(s, q, opts, multi) or runtime(s, q, opts, multi) or execution(s, q, opts, multi)
+    if result is None:
+        from course_reasoning import reason
+        result = reason(s, q, opts, multi, parsed["selectFalse"])
     if result:
         proof, pick = result
         return dict(mode="课程验算 · 按题面计算与核对", pick=pick, answer="【课程验算】\n" + proof + "\n最终答案 " + (pick or "待核对"))

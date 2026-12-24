@@ -719,7 +719,7 @@ def patch_search_rag():
             params = re.findall(r"\bnum_(?:gangs|workers)\s*\(\s*\d+\s*\)", stem, re.I)
             if params and all(search.fold(t) in search.fold(res["context"]) for t in params):
                 return res
-            note = course_notes.lookup(stem)
+            note = course_notes.lookup(stem, shared)
             if note:
                 if parsed:
                     res["context"] = note + "\n" + res["context"][:4800-len(note)-1]
@@ -793,7 +793,7 @@ def patch_search_rag():
 
 
 def main():
-    server.version = 28  # Do not reuse a pre-card process with in-memory records.
+    server.version = 29  # Start a fresh process when the exercise interpreters change.
     exe_path, backend, vk_dev, vram_mib = detect_gpu_runtime()
     patch_search_rag()
     patch_engine_8k_gpu(exe_path, vk_dev, backend=backend, vram_mib=vram_mib)
