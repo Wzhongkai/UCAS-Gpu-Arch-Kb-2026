@@ -31,6 +31,7 @@ import cann_reason
 import cuda_cards
 import course_checks
 import course_notes
+import exercise_templates
 import engine
 import gemm_tool
 import procedure_rag
@@ -360,7 +361,12 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                 notify(dict(route=d["route"]))
             # Shared material bypasses the HTTP direct-answer branch. Respect explicit explanation requests otherwise.
             if shared_ctx and PROC_MODE == "auto" and choice and not verified:
-                check = course_checks.solve(search.parse(q), shared_ctx)
+                parsed = search.parse(q)
+                check = course_checks.solve(parsed, shared_ctx)
+                # Shared material forces a worker call. Recompute the validated choice
+                # locally instead of trusting a client-provided answer or a model echo.
+                if not check and parsed and not tool and context.startswith("【课程验算】"):
+                    check = exercise_templates.lookup(parsed["stem"], shared_ctx, parsed)[3]
                 if check:
                     if notify:
                         notify(dict(partial=check["answer"]))
@@ -670,7 +676,9 @@ def patch_search_rag():
         hits = rag.hybrid_find(q, kind=kind, c=c)
         if PROC_MODE == "auto" and not c and kind in ("", "考点"):
             parsed = search.parse(q)
-            ids = [f"gpu-note-{i}" for i in course_notes.matching(parsed["stem"] if parsed else q)]
+            stem = parsed["stem"] if parsed else q
+            card = exercise_templates.match(stem)
+            ids = ([card["id"]] if card else []) + [f"gpu-note-{i}" for i in course_notes.matching(stem)]
             notes = [k for k in ids if k in search.records]
             if notes:
                 return notes + list(hits)
@@ -678,10 +686,29 @@ def patch_search_rag():
 
     def query_with_checks(d):
         result = orig_query(d)
-        if PROC_MODE == "auto" and result.get("choice"):
-            check = course_checks.solve(result["choice"], d.get("shared_ctx", ""))
+        if PROC_MODE != "auto":
+            return result
+        parsed = result.get("choice")
+        shared = str(d.get("shared_ctx") or "")
+        if parsed:
+            check = course_checks.solve(parsed, shared)
             if check:
                 result.update(rule=check, guide=None)
+                return result
+        stem = parsed["stem"] if parsed else d.get("q", "")
+        card, _, guide, rule = exercise_templates.lookup(stem, shared, parsed)
+        if card and not int(d.get("c") or 0):
+            if not result.get("rule") and rule and not gemm_tool.run(d.get("q", ""), parsed):
+                result["rule"] = rule
+            if guide and (not result.get("rule") or result["rule"].get("pick") == (rule or {}).get("pick")):
+                result["guide"] = guide
+            elif not guide and result.get("guide") and not result["guide"].get("why"):
+                # Do not offer a visually similar but incompatible calculator.
+                result["guide"] = None
+            if shared and not d.get("kind") and not int(d.get("c", 0)) and not int(d.get("offset", 0)):
+                if all(item["id"] != card["id"] for item in result["items"]):
+                    result["items"].insert(0, search.clipped(card))
+                    result["total"] += 1
         return result
 
     def init_with_rag(path):
@@ -692,12 +719,23 @@ def patch_search_rag():
         for i in range(len(course_notes.CARDS)):
             note = course_notes.record(i)
             search.records[note["id"]] = note
+        exercise_templates.records.cache_clear()
+        search.records.update(exercise_templates.records())
         proc_idx = procedure_rag.get_index(ROOT, embed_fn=rag._embed_query if loaded else None)
         print(
             f"[RAG] Hybrid index loaded={loaded} (records={len(search.records)}) | "
             f"Procedure index cards={len(proc_idx.cards)} dense={proc_idx.embeddings is not None}",
             flush=True,
         )
+
+    def attach_method(res, card, text, rule, max_refs):
+        res["sources"] = ([search.clipped(card)] + [
+            v for v in res["sources"] if v["id"] != card["id"]
+        ])[:max_refs]
+        if rule:
+            res.update(rule=rule, context=rule["answer"] + "\n" + text)
+        else:
+            res["context"] = (text + "\n" + res["context"])[:4800]
 
     def context_shared(q, shared, c=0, brief=False, max_refs=12):
         return context_with_rag(q, c, brief, max_refs, shared)
@@ -712,6 +750,16 @@ def patch_search_rag():
                 return dict(spec=spec, brief=False, gemm=None, rule=check, directive="",
                             context=check["answer"], sources=[])
         res = base_context(q, c, brief, max_refs, shared)
+        if PROC_MODE == "auto" and not c and not res.get("gemm"):
+            stem = parsed["stem"] if parsed else q
+            native = res.get("rule")
+            if not native or (shared and native.get("calculator")):
+                card, text, _, rule = exercise_templates.lookup(stem, shared, parsed)
+                if card and (not native or (rule and native.get("pick") == rule.get("pick"))):
+                    # Shared questions always enter the worker. Pass the verified
+                    # answer down the same route only after both calculations agree.
+                    attach_method(res, card, text, rule, max_refs)
+                    return res
         if PROC_MODE == "auto" and not res.get("rule"):
             stem = parsed["stem"] if parsed else q
             # Keep the complete worked example (including option-audit evidence)
@@ -793,7 +841,7 @@ def patch_search_rag():
 
 
 def main():
-    server.version = 29  # Start a fresh process when the exercise interpreters change.
+    server.version = 31  # Start a fresh process when the exercise interpreters change.
     exe_path, backend, vk_dev, vram_mib = detect_gpu_runtime()
     patch_search_rag()
     patch_engine_8k_gpu(exe_path, vk_dev, backend=backend, vram_mib=vram_mib)

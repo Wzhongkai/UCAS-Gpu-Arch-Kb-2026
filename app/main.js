@@ -65,29 +65,30 @@ function showList(){
  if(kind==='检索')$('count').textContent='本次检索 · '+a.length;
  return a
 }
-let currentGuide=null,guideText='';
-function judge(ch,rule,guide){
- if(guide?.tool===10)guide=null;
- currentGuide=guide||null;guideText=last;
+let currentGuide=null,guideText='',guideShared='';
+function judge(ch,rule,guide,shared=""){
+ if(guide?.tool===10&&!guide.template)guide=null;
+ currentGuide=guide||null;guideText=last;guideShared=shared;
  const compare=ch?'<details class="compare"><summary>逐项查依据 · 相关资料不代表该项正确</summary><p>'+br(ch.stem)+'</p>'+ch.options.map(x=>'<div class="evidence"><b>'+esc(x.letter+'　'+x.text)+'</b><div>'+(x.refs?.length?refs(x.refs):'<small>请结合题干、单位或代码判断</small>')+'</div></div>').join('')+'</details>':'';
  const el=$('judgment');el.hidden=!ch&&!rule&&!guide;
  el.innerHTML=(ch?'<div class="line">'+badge(ch.selectFalse?'反向题 · 选错误项':'按题意选择',ch.selectFalse?'gold':'blue')+badge(ch.options.length+' 个选项'+(ch.multiple?' · 多选':''),'gray')+'<small>请核对选项和限定词</small></div>'+compare+'':'')+(rule?'<div class="answer"><b>'+esc(rule.mode)+'</b><div>'+br(rule.answer)+'</div>'+(rule.ref?button(rule.ref,'核对考点'):'')+'</div>':'')
  if(guide){
   const crossed=guide.values.filter(x=>x!==null).length;
-  const note=rule?'可修改参数复算':guide.why?'未能唯一匹配选项，请核对题意和单位':crossed?'已识别部分参数，缺失处请补全':'请核对公式假设并填入题干数值';
+  const note=rule?'可修改参数复算':guide.template?'已带入可确认的参数，请核对单位':guide.why?'未能唯一匹配选项，请核对题意和单位':crossed?'已识别部分参数，缺失处请补全':'请核对公式假设并填入题干数值';
   el.insertAdjacentHTML('beforeend','<div class="mathhint"><div class="line"><button id="openSheet">带入计算器 · '+esc(guide.name)+' ↗</button><small>'+note+'</small></div>'+(!rule&&guide.why?'<div class="mathproof">'+br(guide.why)+'</div>':'')+'</div>')
  }
 }
 async function search(reset=true,pinned=''){
  const me=++token;if(reset)off=0;last=$('q').value.trim();c=+$('chapter').value||0;tabs();stack=[];
+ const shared=($('sharedCtx')?.value||'').trim();
  let r;
  if(kind==='收藏'){let vs=(await Promise.all(saves.map(id=>api('item',{id}).catch(()=>null)))).filter(x=>x&&(!c||x.c===c)&&(!last||JSON.stringify(x).toLowerCase().includes(last.toLowerCase())));r={total:vs.length,items:vs.slice(off,off+24)}}
  else if(kind==='检索')r={total:0,items:[]};
- else r=await api('search',{q:last,kind,c,offset:off});
+ else r=await api('search',{q:last,kind,c,offset:off,shared_ctx:shared},!!shared);
  if(me!==token)return;
  questions=r.items;$('count').textContent='匹配资料 · '+r.total;$('range').textContent=r.total?(off+1)+'–'+Math.min(off+24,r.total):'';
  $('prev').disabled=!off;$('next').disabled=off+24>=r.total;$('pages').hidden=r.total<=24;
- judge(r.choice,r.rule,r.guide);let a=showList();$('list').scrollTop=0;
+ judge(r.choice,r.rule,r.guide,shared);let a=showList();$('list').scrollTop=0;
  if(pinned||a.length)await detail(pinned||a[0].id,false);else{active='';$('detail').innerHTML='<h2>换个关键词试试</h2><p>可输入中文、英文、API 名称或周次和页码。查看本次全部模型回答时，请清空输入后选择「检索」。</p>'}
 }
 async function run(ask,force=false){
@@ -424,7 +425,7 @@ document.addEventListener('click',async e=>{
  if(d.at){let v=document.querySelector('#detail video'),a=d.at.split(':');v.currentTime=+a[0]*60+ +a[1];v.scrollIntoView({block:'center'});return v.play().catch(err=>{if(err.name!=='AbortError')tell('请点播放器的播放按钮继续。')})}
  if(d.cancel){accept(await api('cancel',{id:d.cancel},true));return}
  if(t.id==='openSheet'&&currentGuide){
-  if(guideText!==$('q').value.trim())return tell('题面已更改，请先重新检索。');
+  if(guideText!==$('q').value.trim()||guideShared!==($('sharedCtx')?.value||'').trim())return tell('题面已更改，请先重新检索。');
   currentCalc=currentGuide.tool;view('calc');fillFromStem(currentGuide);return
  }
  if(t.classList.contains('copycode')){
