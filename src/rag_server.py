@@ -463,6 +463,8 @@ def patch_engine_8k_gpu(exe_path: Path, vk_device, backend: str = "", vram_mib: 
                 if calc_proof:
                     checked += "\n【本机精确计算器】\n" + calc_proof
                 q_safe = procedure_rag.protect_math_text(q)
+                if spec:
+                    q_safe = choice_output.punctuate(q_safe, spec.labels)
                 # 3-tier priority: [Current Question (highest, recency)] > [Shared Code (highest ref, KV-cached prefix)] > [External RAG (lowest, <=650 chars)]
                 if shared_ctx:
                     user = (
@@ -791,7 +793,7 @@ def patch_search_rag():
 
 
 def main():
-    server.version = 27  # Do not reuse a pre-card process with in-memory records.
+    server.version = 28  # Do not reuse a pre-card process with in-memory records.
     exe_path, backend, vk_dev, vram_mib = detect_gpu_runtime()
     patch_search_rag()
     patch_engine_8k_gpu(exe_path, vk_dev, backend=backend, vram_mib=vram_mib)

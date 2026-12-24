@@ -9,6 +9,30 @@ class Question:
     multi: bool
     negative: bool
 
+
+def punctuate(text, labels):
+    """Mark simple one-line options, leaving raw input and trailing instructions intact."""
+    lines = text.splitlines(keepends=True)
+    options = []
+    for i, line in enumerate(lines):
+        m = re.match(r"^[ \t]*(?:[（(]([A-H])[）)]|\[([A-H])\]|([A-H])[.、:：)）])[ \t]*(\S.*)", line, re.I)
+        if m:
+            options.append((i, next(g for g in m.groups()[:3] if g).upper()))
+    if not options or "".join(v for _, v in options) != labels:
+        return text
+    if options[-1][0] - options[0][0] + 1 != len(options):
+        return text
+    last = options[-1][0]
+    tail = "".join(lines[last+1:]).strip()
+    if tail and not re.match(r"^(?:选出|请选择|请按|请先|请给出|选择|choose\b|select\b|please\b)", tail, re.I):
+        return text
+    for i, _ in options:
+        body = lines[i].rstrip()
+        if not body.endswith(("。", ".", "!", "！", "?", "？", ";", "；", "…", "\\")):
+            lines[i] = body + "。" + lines[i][len(body):]
+    return "".join(lines)
+
+
 def explicit_coding(q):
     return bool(re.match(r'^[\s【\[\(（]*(?:编程题|代码题|编码题|实现题|手写代码)',q or ''))
 
