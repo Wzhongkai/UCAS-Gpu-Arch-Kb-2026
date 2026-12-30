@@ -3,6 +3,8 @@
 面向 **GPU 架构与编程（CUDA / Triton / OpenCL / 昇腾 CANN & Ascend C）** 课程的跨平台离线混合 RAG 知识库。  
 仅用 **纯本地 `Qwen3-4B-Instruct-2507-Q4_K_M`（8K 上下文）** + 混合向量检索 + 规则/流程精确验算层 + 两阶段多选定向复核，零外置 API 即可实现高精度概念问答、公式/计算题验算、多选题核对与 Ascend C 编程辅助；同时兼容外置在线模型（Antigravity / Codex / DeepSeek 三级路由）。
 
+[**UCAS GPU Study Flow**](https://github.com/Wzhongkai/UCAS-GPU-Study-Flow) 是基于本知识库的交互式解题工作台。粘贴题目、截图或 Kernel 代码后，工作台会分八步展示解题过程。你可以随时暂停，修改参数后重新验算。
+
 > **仓库说明**：为遵守 GitHub 文件大小限制与版权规范，本仓库**不包含任何大模型 `.gguf` 权重、编译运行时、教学视频或扫描版原书 PDF/EPUB**，请运行仓库自带的一键配置脚本自动下载所需开源模型与 `llama.cpp` 运行时。
 
 ---
